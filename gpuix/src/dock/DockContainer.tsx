@@ -62,15 +62,18 @@ export function DockContainer({
     []
   )
 
+  const onLayoutChangeRef = useRef(onLayoutChange)
+  onLayoutChangeRef.current = onLayoutChange
+
   useEffect(() => {
     if (initialLayout) {
-      setLayout(initialLayout)
+      setLayout((prev) => (prev === initialLayout ? prev : initialLayout))
     }
   }, [initialLayout])
 
   useEffect(() => {
-    onLayoutChange?.(layout)
-  }, [layout, onLayoutChange])
+    onLayoutChangeRef.current?.(layout)
+  }, [layout])
 
   // Split handle resizing
   const handleStartResize = useCallback(

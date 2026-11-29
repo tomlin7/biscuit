@@ -1,9 +1,9 @@
-# Hiroshi Development Guidelines & GPUIX Invariants
+# Morsel GPUIX Development Guidelines & Invariants
 
 ## 1. App Identity & Branding
-- **Name**: The application is strictly **Hiroshi**. Never name it Waku or use upstream placeholder branding.
-- **Branding**: Window title is `Hiroshi · Multi-Agent Orchestrator`, daemons are `Hiroshi daemon`, etc.
-- **Context**: Hiroshi is a multi-agent orchestration desktop app built with GPUIX.
+- **Name**: The application is **Morsel** (or **Morsel GPUIX**).
+- **Branding**: Window title is `Morsel · GPUIX Code Editor`.
+- **Context**: Morsel is a modern, taste-first code editor built with GPUIX and Tauri frontends.
 
 ## 2. GPUIX Desktop Framework Rules
 
@@ -50,20 +50,13 @@
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: '#00000088',
+      backgroundColor: '#00000066',
     }}
   >
   ```
 
-### Single-String `<text>` Elements
-- In GPUIX, multi-child `<text>Prefix {dynamic} Suffix</text>` can trigger unwanted word-wrapping into multiple lines.
-- Always use a single template literal string and `whiteSpace: 'nowrap'` when text should stay on one line:
+### Non-blocking Background Mode
+- When running in automated test or background environments, use:
   ```tsx
-  <text style={{ whiteSpace: 'nowrap' }}>{`Prefix ${dynamic} Suffix`}</text>
+  focus: process.env.GPUIX_BACKGROUND !== '1',
   ```
-
-### Vector SVGs for UI Symbols
-- Never use Unicode symbols that may resolve to Windows system emojis (e.g., `✳`, `❇`). Always render SVG icons with explicit strokes and colors.
-
-## 3. PowerShell Commands
-- In Windows PowerShell, use `;` rather than `&&` for chaining commands (e.g. `bun run typecheck ; git status`).

@@ -49,7 +49,7 @@ Morsel is structured as a minimalist monorepo:
 | Directory | Target | Tech Stack |
 |---|---|---|
 | [`tauri/`](tauri/) | Primary desktop code editor | Tauri 2 (Rust) + React 19 + Monaco |
-| [`gpuix/`](gpuix/) | GPU-accelerated editor cockpit | GPUIX + React 19 native bindings |
+| [`gpuix/`](gpuix/) | GPU-accelerated code editor | GPUIX + React 19 native bindings |
 | [`www/`](www/) | Project website and documentation | Next.js 16 (App Router) + Tailwind CSS |
 | [`legacy/`](legacy/) | Legacy Biscuit v1 code editor (2000+ commits) | Python + Tkinter |
 

@@ -31,6 +31,15 @@ import {
 } from '../commands'
 import { StatusBar } from '../statusbar'
 import { ThemeProvider, SettingsDockPanel, useTheme } from '../theme'
+import { Icon } from '../ui/Icon'
+import { WelcomeView } from '../editor/WelcomeView'
+import { SearchPanel } from '../search/SearchPanel'
+import { OutlinePanel } from '../lsp/OutlinePanel'
+import { ScmPanel } from '../scm/ScmPanel'
+import { DebugPanel } from '../debug/DebugPanel'
+import { ExtensionsPanel } from '../extensions/ExtensionsPanel'
+import { BottomPanel } from './BottomPanel'
+import { AiPanel } from '../ai/AiPanel'
 
 export interface T3DAppShellProps {
   initialLayout?: DockLayoutState
@@ -110,6 +119,10 @@ function T3DAppShellWorkspaceContent({
   const [shellLayout, setShellLayout] = useState<DockLayoutState>(() => {
     return initialLayout ?? createEmptyDockLayout()
   })
+
+  const handleLayoutChange = useCallback((l: DockLayoutState) => {
+    setShellLayout(l)
+  }, [])
 
   // Command palette & Quick Open state
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -272,6 +285,150 @@ function T3DAppShellWorkspaceContent({
     })
   }, [])
 
+  const handleOpenSearch = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-search')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-search')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-search',
+        title: 'Search',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenOutline = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-outline')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-outline')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-outline',
+        title: 'Outline',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenScm = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-scm')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-scm')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-scm',
+        title: 'Source Control',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenDebug = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-debug')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-debug')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-debug',
+        title: 'Run and Debug',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenExtensions = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-extensions')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-extensions')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-extensions',
+        title: 'Extensions',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenTerminal = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-terminal')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-terminal')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-terminal',
+        title: 'Terminal',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenProblems = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-problems')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-problems')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-problems',
+        title: 'Problems',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
+  const handleOpenAi = useCallback(() => {
+    setShellLayout((prev) => {
+      const existing = findGroupContainingPanel(prev.root, 'panel-ai')
+      if (existing) {
+        return setActivePanel(prev, existing.id, 'panel-ai')
+      }
+      const all = getAllGroups(prev.root)
+      const target = all.find((g) => g.id === prev.activeGroupId) ?? all[0]
+      if (!target) return prev
+      const newPanel: DockPanel = {
+        id: 'panel-ai',
+        title: 'Morsel AI',
+        closable: true,
+      }
+      return addPanelToGroup(prev, target.id, newPanel)
+    })
+  }, [])
+
   // Registered commands for Command Palette
   const commands = useMemo(() => {
     return createDefaultCommands({
@@ -290,6 +447,13 @@ function T3DAppShellWorkspaceContent({
       openQuickOpen: handleOpenQuickOpen,
       openCommandPalette: handleOpenCommandPalette,
       openSettings: handleOpenSettings,
+      openSearch: handleOpenSearch,
+      openScm: handleOpenScm,
+      openOutline: handleOpenOutline,
+      openDebug: handleOpenDebug,
+      openExtensions: handleOpenExtensions,
+      toggleTerminal: handleOpenTerminal,
+      toggleAi: handleOpenAi,
       toggleMaximize: () => {
         if (renderer) {
           toggleWindowZoom(renderer)
@@ -348,6 +512,90 @@ function T3DAppShellWorkspaceContent({
       // 2. Preferences & Settings panel
       if (panel.id === 'panel-settings' || panel.title.toLowerCase() === 'settings') {
         return <SettingsDockPanel />
+      }
+
+      // 3. Search panel
+      if (panel.id === 'panel-search' || panel.title.toLowerCase() === 'search') {
+        return (
+          <div testId="dock-panel-search" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <SearchPanel onOpenHit={(hit) => handleOpenFile(hit.path, hit.fileName)} />
+          </div>
+        )
+      }
+
+      // 4. Source Control panel
+      if (panel.id === 'panel-scm' || panel.title.toLowerCase() === 'source control' || panel.title.toLowerCase() === 'scm') {
+        return (
+          <div testId="dock-panel-scm" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <ScmPanel branch="main" onOpenFile={handleOpenFile} />
+          </div>
+        )
+      }
+
+      // 5. Outline panel
+      if (panel.id === 'panel-outline' || panel.title.toLowerCase() === 'outline') {
+        return (
+          <div testId="dock-panel-outline" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <OutlinePanel />
+          </div>
+        )
+      }
+
+      // 6. Run & Debug panel
+      if (panel.id === 'panel-debug' || panel.title.toLowerCase() === 'run and debug' || panel.title.toLowerCase() === 'debug') {
+        return (
+          <div testId="dock-panel-debug" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <DebugPanel />
+          </div>
+        )
+      }
+
+      // 7. Extensions panel
+      if (panel.id === 'panel-extensions' || panel.title.toLowerCase() === 'extensions') {
+        return (
+          <div testId="dock-panel-extensions" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <ExtensionsPanel />
+          </div>
+        )
+      }
+
+      // 8. Terminal panel
+      if (panel.id === 'panel-terminal' || panel.title.toLowerCase() === 'terminal') {
+        return (
+          <div testId="dock-panel-terminal" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <BottomPanel open={true} tab="terminal" />
+          </div>
+        )
+      }
+
+      // 9. Problems panel
+      if (panel.id === 'panel-problems' || panel.title.toLowerCase() === 'problems') {
+        return (
+          <div testId="dock-panel-problems" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <BottomPanel open={true} tab="problems" />
+          </div>
+        )
+      }
+
+      // 10. AI panel
+      if (panel.id === 'panel-ai' || panel.title.toLowerCase() === 'morsel ai' || panel.title.toLowerCase() === 'ai') {
+        return (
+          <div testId="dock-panel-ai" style={{ display: 'flex', flexGrow: 1, width: '100%', height: '100%', overflow: 'hidden' }}>
+            <AiPanel />
+          </div>
+        )
+      }
+
+      // 11. Welcome panel
+      if (panel.id === 'panel-welcome' || panel.title.toLowerCase() === 'welcome') {
+        return (
+          <WelcomeView
+            onNewFile={handleCreateUntitledFile}
+            onQuickOpen={handleOpenQuickOpen}
+            onCommandPalette={handleOpenCommandPalette}
+            onOpenSettings={handleOpenSettings}
+          />
+        )
       }
 
       // 2. Open file editor surface
@@ -548,6 +796,111 @@ function T3DAppShellWorkspaceContent({
           >
             {rootName ? `— ${rootName}` : 'Dockable Layout'}
           </text>
+
+          {/* Activity Modes in TitleBar matching Tauri */}
+          <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: 8 }}>
+            <Button
+              testId="titlebar-mode-explorer-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleToggleExplorer()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="folder" size={13} color="#a1a1aa" />
+            </Button>
+
+            <Button
+              testId="titlebar-mode-search-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleOpenSearch()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="search" size={13} color="#a1a1aa" />
+            </Button>
+
+            <Button
+              testId="titlebar-mode-outline-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleOpenOutline()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="list" size={13} color="#a1a1aa" />
+            </Button>
+
+            <Button
+              testId="titlebar-mode-scm-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleOpenScm()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="gitBranch" size={13} color="#a1a1aa" />
+            </Button>
+
+            <Button
+              testId="titlebar-mode-debug-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleOpenDebug()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="zap" size={13} color="#a1a1aa" />
+            </Button>
+
+            <Button
+              testId="titlebar-mode-extensions-btn"
+              onClick={(e: any) => {
+                e?.stopPropagation?.()
+                handleOpenExtensions()
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                hover: { backgroundColor: '#27272a' },
+              }}
+            >
+              <Icon name="blocks" size={13} color="#a1a1aa" />
+            </Button>
+          </div>
         </div>
 
         {/* Search & Command Palette triggers in Titlebar */}
@@ -603,6 +956,34 @@ function T3DAppShellWorkspaceContent({
           >
             <text style={{ fontSize: 11, color: '#a1a1aa' }}>
               Commands (Ctrl+Shift+P)
+            </text>
+          </Button>
+
+          <Button
+            testId="titlebar-ai-btn"
+            onClick={(e: any) => {
+              e?.stopPropagation?.()
+              handleOpenAi()
+            }}
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              height: 22,
+              paddingLeft: 8,
+              paddingRight: 8,
+              borderRadius: 4,
+              backgroundColor: '#1f1f23',
+              borderWidth: 1,
+              borderColor: '#2f2f35',
+              cursor: 'pointer',
+              hover: { backgroundColor: '#27272a' },
+            }}
+          >
+            <Icon name="sparkle" size={11} color="#e2795b" />
+            <text style={{ fontSize: 11, color: '#f4f4f5' }}>
+              AI
             </text>
           </Button>
 
@@ -729,7 +1110,7 @@ function T3DAppShellWorkspaceContent({
       >
         <DockContainer
           initialLayout={shellLayout}
-          onLayoutChange={(l) => setShellLayout(l)}
+          onLayoutChange={handleLayoutChange}
           renderPanel={renderPanel}
           renderEmptyGroup={renderEmptyGroup}
           showControls={false}
@@ -746,6 +1127,8 @@ function T3DAppShellWorkspaceContent({
         lineEnding={activeLineEnding}
         onLanguageClick={handleOpenCommandPalette}
         onBranchClick={handleOpenQuickOpen}
+        onToggleTerminal={handleOpenTerminal}
+        onDiagnosticsClick={handleOpenProblems}
       />
 
       {/* Command Palette / Quick Open Overlay */}

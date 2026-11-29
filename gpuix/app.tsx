@@ -5679,7 +5679,7 @@ if (isEntryPoint) {
   applyMacCpuThrottleFromEnv()
   const saved = readWindowState(process.cwd())
   render(<T3DAppShell />, {
-    title: 'T3D · GPUIX Code Editor',
+    title: 'Morsel · GPUIX Code Editor',
     width: saved.width,
     height: saved.height,
     titlebarTransparent: true,

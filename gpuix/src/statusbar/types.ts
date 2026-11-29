@@ -16,4 +16,6 @@ export interface StatusBarProps {
   onBranchClick?: () => void
   onLanguageClick?: () => void
   onLineColClick?: () => void
+  onToggleTerminal?: () => void
+  onDiagnosticsClick?: () => void
 }

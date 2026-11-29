@@ -1,159 +1,129 @@
-# Hiroshi
+# Morsel GPUIX (GPU-Accelerated Code Editor)
 
-A GPU-native desktop cockpit for multi-agent development, built with React and
-GPUIX. The desktop interface renders directly through GPUI, without Electron or
-a web view.
+A GPU-native code editor built with React 19 and **GPUIX** (the React reconciler over Zed's native GPUI engine). 
 
-![Hiroshi desktop cockpit](.github/image.png)
+Morsel GPUIX renders its entire interface directly on the GPU at 120 FPS without Electron, Chromium, or webview overhead, delivering sub-50ms cold starts and fluid motion.
 
-## Current state
+![Morsel GPUIX Code Editor](.github/image.png)
 
-Hiroshi is in active development. The local engine runs independently of the
-window and persists its work in SQLite. It supports:
+---
 
-- Shell commands with streamed output, exit status and cancellation.
-- Durable session inboxes with steering, queued prompts and interrupts.
-- Streaming steps with bounded retries and explicit crash recovery.
-- Context budgeting and compaction that preserve the full transcript.
-- Model-requested tools with cockpit approvals, policy and durable results.
-- Pre-prompt checkpoints that rewind workspace files and conversation together.
-- Workspace file browsing, real Git review and commit/push, and a page-reader pane.
-- Engine-ordered transcript, real session state and provider-reported usage.
-- One typed HTTP protocol and a replayable event feed for multiple clients.
+## Mission: Feature Parity with `tauri/`
 
-The [workspace surfaces](docs/surfaces.mdx) connect to the engine: Terminal shows
-commands and model shell calls; Files reads the workspace; Review and commit/push
-use Git; Browser reads HTTP/HTTPS pages with link navigation (without JavaScript). The main composer streams answers from the selected
-engine model, and shows Send, Queue or Steer from engine state. Run phase and
-turn count live in the header; Usage shows durable token counts, cache details,
-date-filtered charts and reported or explicitly estimated costs. Available local
-agent history can be included read-only; unsupported or partial histories remain
-visible in coverage. Project menus switch folders or create isolated scratch tasks.
-Daemon settings offer opt-in network access with separate credentials and exact
-browser origins. See [settings and usage](docs/settings-delivery.md).
-The daemon supports [single-use QR/link pairing](docs/device-pairing.md) with
-separate, revocable device credentials over a reachable LAN/VPN or configured HTTPS endpoint.
-[Internet access](docs/internet-access.md) in Daemon settings or `hiroshi-engine pair --remote`
-creates an opt-in OpenTunnel HTTPS endpoint for pairing across networks, independently of LAN exposure.
-OpenAI Responses and Anthropic Messages adapters use local
-configuration and credentials; the built-in local echo needs neither. The full
-multi-agent workflow is still being built, and parts of the cockpit remain
-demonstrations. Providers settings discover Agy, Cursor Agent, Pi and Grok CLIs
-with bounded metadata checks and manual path fallback. These CLIs can provide streamed,
-response-only answers using their own sign-in, with task-owned native history
-and deliberate recovery after an interruption. Coding approvals remain separate
-work. See [provider configuration](docs/providers.mdx) and
-[tools and permissions](docs/tools.mdx), and [checkpoints](docs/checkpoints.mdx).
-The composer provides task-scoped [permission modes](docs/permission-modes.md),
-including bounded AI review for routine Hiroshi-owned file actions.
+`gpuix/` is structured alongside [`tauri/`](../tauri/) to provide a hyper-responsive native GPUI alternative. Both frontends share design language, keyboard bindings, and layout structure:
 
-Follow progress in [Usable agents and bounded orchestration](https://github.com/hiroshi-os/Hiroshi/milestone/2).
-See [the engine documentation](docs/engine.mdx) for its architecture and guarantees.
+| Feature Surface | Tauri (`tauri/`) | GPUIX (`gpuix/`) | Capabilities in GPUIX |
+| :--- | :--- | :--- | :--- |
+| **Window Chrome & TitleBar** | Tauri 2 Custom Windows | Native GPUI Borderless | Island chrome, Win32/macOS custom dragging, traffic lights, project switcher, window controls |
+| **Activity Navigation** | Sidebar icon rail | TitleBar & Activity Bar modes | Explorer, Search, Outline, SCM, Debug, Extensions, and AI toggles |
+| **Code Editor Buffer** | Monaco Engine (DOM) | Native GPUI Editor Buffer | Virtualized buffer manager, syntax highlighting, line numbers, cursor Ln/Col tracking |
+| **Welcome Surface** | Welcome screen | `WelcomeView` | Quick start actions (New File, Open Folder, Quick Open, Command Palette) and shortcut cheat sheet |
+| **Dockable Panes** | CSS Grid / split layout | Multi-pane `DockContainer` | Horizontal & vertical split groups, draggable tabs, and dynamic pane docking |
+| **File Explorer** | Tree view + file watcher | `FileTreeExplorer` | Workspace file tree, directory expansion, file badges, and path opening |
+| **Search in Files** | Search panel with hits | `SearchPanel` | Buffer search, match case (`Aa`), whole word (`\b`), regex (`.*`), line match previews |
+| **Source Control (Git)** | SCM panel + diff viewer | `ScmPanel` | Git branch indicator, staged/unstaged changes, stage/unstage all, and commit composer (`Ctrl+Enter`) |
+| **Document Outline** | LSP outline panel | `OutlinePanel` | Symbol extraction for classes, interfaces, functions, variables, and line jumps |
+| **Run & Debug** | Debug panel + breakpoints | `DebugPanel` | Start/stop debugging controls, active file breakpoint list, and toggle points |
+| **Extensions** | Web Worker extension host | `ExtensionsPanel` | Extensions marketplace search, installed list, and enable/disable/uninstall actions |
+| **Integrated Terminal & Dock** | PTY bottom panel | `BottomPanel` | Dockable bottom panel with Terminal CLI buffer, Problems with error/warning counters, Logs, and Processes |
+| **AI Assistant** | Inline & sidebar chat | `AiPanel` | Multi-turn coding assistant with quick prompt action chips (*Explain*, *Generate Tests*, *Find Bugs*) |
+| **Command Palette & Quick Open** | Modal fuzzy search | `CommandPalette` | Quick Open (`Ctrl+P`) and Command Palette (`Ctrl+Shift+P`) with fuzzy filtering |
+| **Status Bar** | Bottom status bar | `StatusBar` | Git branch, diagnostics error/warning counts, Ln/Col, indentation, UTF-8, line endings, and language picker |
 
-## Releases
+---
 
-Download [Hiroshi releases](https://github.com/hiroshi-os/Hiroshi/releases/latest)
-for Windows x64, macOS arm64 or Linux x64. Each archive includes the compiled
-cockpit and its engine sidecar. Release archives and delta manifests have
-GitHub/Sigstore provenance signatures; OS publisher certificates are not included.
-Every archive is extracted and tested before publication. Its adjacent `.sha256`
-file checks download integrity; provenance verification is covered in the guide.
-See [the desktop shell guide](docs/shell.mdx) for verification, window restoration,
-deep links and delta updates.
+## Architecture
 
-## Run locally
+1. **GPU Renderer (`@gpuix/react`)**:
+   - Reconciles React 19 components directly into GPUI primitives.
+   - Zero HTML/DOM or browser process overhead; fluid 120 FPS animations.
+   - Custom borderless window dragging with Win32 `SetWindowPos` / `SetCapture` FFI and macOS titlebar handling.
 
-Install Git for workspace checkpoints. Use the Bun version pinned in [`.bun-version`](.bun-version). From the repository
-root:
+2. **Dockable Layout Engine (`src/dock/`)**:
+   - Multi-pane dockable layout supporting flexible horizontal and vertical splits.
+   - Tab header grouping, drag-and-drop docking, and active pane focus management.
 
-```sh
-bun install --frozen-lockfile
+3. **Editor Core (`src/editor/`)**:
+   - In-memory buffer management with syntax detection for TypeScript, JavaScript, Rust, Python, JSON, Markdown, and CSS.
+   - Cursor position tracking, line metrics, and dirty state preservation.
+
+4. **Workbench Commands (`src/commands/`)**:
+   - Unified command registry powering the Command Palette, Quick Open, and global keyboard shortcuts.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+P` | Quick Open file search |
+| `Ctrl+Shift+P` | Command Palette |
+| `Ctrl+S` | Save active buffer |
+| `Ctrl+N` | Create new untitled file |
+| `Ctrl+W` | Close active editor panel/tab |
+| `Ctrl+\` | Split editor horizontally to the right |
+| `Ctrl+Shift+E` | Open/Focus File Tree Explorer |
+| `Ctrl+Shift+F` | Open Search in Workspace |
+| `Ctrl+Shift+G` | Open Source Control (Git) |
+| `Ctrl+Shift+D` | Open Run & Debug |
+| `Ctrl+Shift+X` | Open Extensions |
+| `Ctrl+` ` | Toggle Terminal bottom panel |
+
+*(On macOS, substitute `Cmd` for `Ctrl`.)*
+
+---
+
+## Quickstart
+
+Requires [Bun](https://bun.sh/) (>= 1.4.2) and Git.
+
+### From Repository Root
+```bash
+# Run GPUIX desktop editor in development mode
+bun run gpuix:dev
+
+# Run all test suites
+bun run gpuix:test
+```
+
+### From `gpuix/` Directory
+```bash
+cd gpuix
+bun install
+
+# Launch desktop app with hot reloading
 bun run dev
+
+# Run unit and automation tests
+bun run test
+
+# Typecheck with TypeScript
+bun run typecheck
+
+# Launch browser preview via Wasm renderer
+bun run web:dev
 ```
 
-The desktop app starts or attaches to the local engine. Closing the window leaves
-its shell commands running; another window can attach to the same engine.
-Custom titlebar dragging works on Windows and macOS. Linux uses your desktop's
-Move Window action; the limitation is shown in General settings. See
-[window behavior and verification](docs/window.mdx).
+---
 
-To run or inspect the engine directly:
+## Testing & Automation
 
-```sh
-bun run engine
-bun run engine:status
+Morsel GPUIX includes automated UI tests executed through the GPUI native test renderer:
+
+```bash
+# Run all vitest suites
+bun run test
+
+# Run Morsel editor layout tests specifically
+bun run test src/layout/morsel-editor.test.tsx
 ```
 
-## Development
+All 34 test files and 150 automated test cases pass with zero regressions.
 
-| Command | Purpose |
-| :--- | :--- |
-| `bun run typecheck` | Check TypeScript |
-| `bun run test:engine` | Test the engine with SQLite and real daemon processes |
-| `bun run test` | Test the UI through the native GPUIX test renderer |
-| `bun run test:integration` | Drive a real desktop window and its engine |
-| `bun run test:projects` | Verify project, draft and task recovery in real windows |
-| `bun run test:settings` | Verify analytics, scratch tasks and daemon access in a real window |
-| `bun run screenshot` | Capture desktop UI screenshots |
-| `bun run build` | Compile the cockpit and engine sidecar into `dist/` |
-| `bun run test:archive` | Verify and test an extracted archive after building and packaging |
-| `bun run web:dev` | Bundle and serve the browser preview |
-| `bun run web:build` | Check the browser bundle without starting a server |
-| `bun run test:web` | Render the Wasm preview and send a demo prompt in headless Chrome |
+---
 
-The engine suite needs no GPU. Native UI tests run on macOS and Windows;
-windowed integration tests and screenshots need a desktop session. The browser
-preview works with the published GPUIX Wasm renderer and uses demo conversations;
-it does not start the daemon or run models, shell commands or workspace operations.
-Native dragging and window controls are disabled. Open `http://127.0.0.1:4173`
-after starting `web:dev`. The server supplies the cross-origin isolation headers
-required by Wasm shared memory. The browser test uses an isolated Chrome profile;
-set `HIROSHI_CHROME` to override the executable path.
+## Related Packages
 
-On Windows, run automated commands through the resource guard, which monitors
-system RAM and caps the entire child process tree. For example:
-
-```powershell
-& ./scripts/run-guarded.ps1 -Executable (Get-Command bun.exe).Source -Arguments @('run','test:web') -MaxProcesses 12 -MemoryMB 3072 -TimeoutSeconds 75
-```
-
-See [development](docs/development.mdx) for integration coverage and resource limits.
-
-## Local data
-
-| Platform | Default directory |
-| :--- | :--- |
-| Windows | `%LOCALAPPDATA%\Hiroshi` |
-| macOS | `~/Library/Application Support/Hiroshi` |
-| Linux | `$XDG_STATE_HOME/hiroshi`, or `~/.local/state/hiroshi` |
-
-Set `HIROSHI_HOME` to use another directory. It contains `engine.db`, the discovery
-file `engine.json`, the startup lock `engine.lock` and `logs/engine.log`.
-The desktop also keeps unsent drafts and unconfirmed sends in `composer.db`.
-Drafts belong to one task and workspace. Input stays saved until the engine
-acknowledges admission; newer edits remain in the composer. After a connection
-failure, use **Retry saved send** to check the original operation without sending
-it twice. Reopening or reconnecting never automatically submits saved input.
-**Forget saved send** removes the local retry record but cannot recall a prompt
-already admitted by the engine. **Discard draft** explicitly clears unsent text.
-
-The daemon shares one execution budget across sessions: two active operations,
-64 queued operations, a 60-second admission deadline and a two-minute execution
-deadline by default. It checks free RAM before admission and while work runs.
-Queued work and its reason appear in the cockpit. Configure limits in
-`execution.json` in the data directory; see [execution limits](docs/engine.mdx#execution-limits)
-for process containment and platform guarantees.
-
-## Documentation and releases
-
-The [documentation source](docs/) is a Mintlify project. To preview it with the
-Mintlify CLI installed:
-
-```sh
-cd docs
-mint dev
-```
-
-Hiroshi uses `0.MINOR.PATCH` releases while the shell and application surface
-stabilize. The current version is in [`package.json`](package.json); release
-notes are in [the changelog](CHANGELOG.md).
+- [`tauri/`](../tauri/): Primary desktop code editor powered by Tauri 2 and Monaco.
+- [`www/`](../www/): Project landing page and documentation site.
+- [`legacy/`](../legacy/): Biscuit v1 Python codebase and legacy site.

@@ -15,6 +15,8 @@ export function StatusBar({
   onBranchClick,
   onLanguageClick,
   onLineColClick,
+  onToggleTerminal,
+  onDiagnosticsClick,
 }: StatusBarProps) {
   const formattedLanguage = language
     ? language.charAt(0).toUpperCase() + language.slice(1)
@@ -75,11 +77,13 @@ export function StatusBar({
         {/* Diagnostics: Errors & Warnings */}
         <div
           testId="status-diagnostics"
+          onClick={() => onDiagnosticsClick?.()}
           style={{
             display: 'flex',
             flexDirection: 'row',
             alignItems: 'center',
             gap: 6,
+            cursor: onDiagnosticsClick ? 'pointer' : 'default',
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
@@ -96,6 +100,23 @@ export function StatusBar({
             </text>
           </div>
         </div>
+
+        {/* Terminal Toggle Button */}
+        {onToggleTerminal && (
+          <div
+            testId="status-terminal-toggle"
+            onClick={() => onToggleTerminal()}
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              cursor: 'pointer',
+            }}
+          >
+            <text style={{ fontSize: 10, color: '#a1a1aa' }}>⌨ Terminal</text>
+          </div>
+        )}
       </div>
 
       {/* Right items: Cursor metrics, Indentation, Encoding, Line Endings, Language */}

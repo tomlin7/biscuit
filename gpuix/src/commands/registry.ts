@@ -13,6 +13,13 @@ export interface CommandContext {
   openCommandPalette?: () => void
   openSettings?: () => void
   toggleMaximize?: () => void
+  openSearch?: () => void
+  openScm?: () => void
+  openOutline?: () => void
+  openDebug?: () => void
+  openExtensions?: () => void
+  toggleTerminal?: () => void
+  toggleAi?: () => void
 }
 
 /**
@@ -137,6 +144,60 @@ export function createDefaultCommands(ctx: CommandContext): CommandItem[] {
       shortcut: 'F11',
       description: 'Toggle window maximized state',
       run: () => ctx.toggleMaximize?.(),
+    },
+    {
+      id: 'workbench.action.findInFiles',
+      title: 'Search in Workspace',
+      category: 'Search',
+      shortcut: 'Ctrl+Shift+F',
+      description: 'Find text and symbols across workspace files',
+      run: () => ctx.openSearch?.(),
+    },
+    {
+      id: 'workbench.action.scm',
+      title: 'Source Control (Git)',
+      category: 'View',
+      shortcut: 'Ctrl+Shift+G',
+      description: 'Open source control and staged changes',
+      run: () => ctx.openScm?.(),
+    },
+    {
+      id: 'workbench.action.outline',
+      title: 'Outline View',
+      category: 'View',
+      description: 'Show symbols and outline of the active document',
+      run: () => ctx.openOutline?.(),
+    },
+    {
+      id: 'workbench.action.debug',
+      title: 'Run and Debug',
+      category: 'Debug',
+      shortcut: 'Ctrl+Shift+D',
+      description: 'Start debugging and view breakpoints',
+      run: () => ctx.openDebug?.(),
+    },
+    {
+      id: 'workbench.action.extensions',
+      title: 'Extensions Marketplace',
+      category: 'View',
+      shortcut: 'Ctrl+Shift+X',
+      description: 'Manage installed extensions and browse marketplace',
+      run: () => ctx.openExtensions?.(),
+    },
+    {
+      id: 'workbench.action.terminal.toggle',
+      title: 'Toggle Terminal',
+      category: 'Terminal',
+      shortcut: 'Ctrl+`',
+      description: 'Open or close the integrated terminal bottom panel',
+      run: () => ctx.toggleTerminal?.(),
+    },
+    {
+      id: 'workbench.action.ai.toggle',
+      title: 'Toggle AI Assistant',
+      category: 'AI',
+      description: 'Open Morsel AI assistant panel',
+      run: () => ctx.toggleAi?.(),
     },
   ]
 }

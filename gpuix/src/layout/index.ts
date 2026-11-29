@@ -1,1 +1,6 @@
 export * from './T3DAppShell'
+export * from './TitleBar'
+export * from './Sidebar'
+export * from './ActivityBar'
+export * from './BottomPanel'
+export * from './EditorArea'
