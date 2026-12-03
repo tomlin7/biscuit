@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     div, prelude::*, px, rgba, uniform_list, AnyElement, App, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Subscription, Window, WindowBackgroundAppearance, WindowControlArea,
+    FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, SharedString, Subscription, Window, WindowBackgroundAppearance, WindowControlArea,
 };
 
 use crate::actions::*;
@@ -33,6 +33,13 @@ use crate::style::{
     STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::text_input::{Changed as InputChanged, Enter as InputEnter, TextInput};
+
+#[derive(Clone)]
+pub struct TreeContextMenu {
+    pub pos: Point<Pixels>,
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
 
 #[derive(Clone)]
 struct PaletteCommand {
@@ -93,6 +100,7 @@ pub struct MorselApp {
     pub new_entry_input: Entity<TextInput>,
     pub rename_target: Option<PathBuf>,
     pub rename_input: Entity<TextInput>,
+    pub tree_menu: Option<TreeContextMenu>,
 
     // Tabs & Editor
     pub next_id: u64,
@@ -235,6 +243,7 @@ impl MorselApp {
             new_entry_input,
             rename_target: None,
             rename_input,
+            tree_menu: None,
             next_id: 2,
             tabs: vec![EditorTab::welcome(1)],
             active_tab: 0,
@@ -365,6 +374,46 @@ impl MorselApp {
         }
         self.push_log("workspace", format!("Opened {}", path.display()));
         cx.notify();
+    }
+
+    pub fn add_folder_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.is_dir() || self.roots.contains(&path) {
+            return;
+        }
+        self.roots.push(path.clone());
+        self.expanded_dirs.insert(path);
+        self.rebuild_tree_with_cx(cx);
+        cx.notify();
+    }
+
+    pub fn remove_folder_root(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.roots.len() <= 1 {
+            return;
+        }
+        self.roots.retain(|r| r != path);
+        self.rebuild_tree_with_cx(cx);
+        cx.notify();
+    }
+
+    fn reveal_in_os(&self, path: &Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .args(["-R", &path.to_string_lossy()])
+                .spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(parent) = path.parent() {
+                let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+            }
+        }
     }
 
     fn rebuild_tree_with_cx(&mut self, cx: &App) {
@@ -1374,6 +1423,7 @@ impl MorselApp {
                                 .map(|(offset, row)| {
                                     let idx = start + offset;
                                     let path = row.path.clone();
+                                    let path_right = row.path.clone();
                                     let path_del = row.path.clone();
                                     let path_ren = row.path.clone();
                                     let is_dir = row.is_dir;
@@ -1384,28 +1434,68 @@ impl MorselApp {
                                         .and_then(|tb| tb.path.as_ref())
                                         == Some(&path);
                                     let selected = this.selected_tree_path.as_ref() == Some(&path);
-                                    let indent = (row.depth as f32) * 14.0 + 6.0;
                                     let (badge, badge_color) = file_icon_badge(&path);
                                     let git_badge = this.scm_status_map.get(&path).cloned();
                                     let name_for_ren = row.name.clone();
 
+                                    let indent_guides: Vec<AnyElement> = (0..row.depth)
+                                        .map(|_| {
+                                            div()
+                                                .w(px(14.0))
+                                                .h_full()
+                                                .flex()
+                                                .justify_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(1.0))
+                                                        .h_full()
+                                                        .bg(rgba(t.border_subtle)),
+                                                )
+                                                .into_any_element()
+                                        })
+                                        .collect();
+
                                     let leading: AnyElement = if is_dir {
-                                        icon(
-                                            if expanded {
-                                                "chevron-down"
-                                            } else {
-                                                "chevron-right"
-                                            },
-                                            13.0,
-                                            rgba(t.fg_muted).into(),
-                                        )
-                                        .into_any_element()
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .child(icon(
+                                                if expanded {
+                                                    "chevron-down"
+                                                } else {
+                                                    "chevron-right"
+                                                },
+                                                12.0,
+                                                rgba(t.fg_dim).into(),
+                                            ))
+                                            .child(icon(
+                                                if expanded { "folder-open" } else { "folder" },
+                                                14.0,
+                                                rgba(t.accent).into(),
+                                            ))
+                                            .into_any_element()
                                     } else {
                                         div()
-                                            .text_size(px(9.5))
-                                            .text_color(rgba(badge_color))
-                                            .w(px(16.0))
-                                            .child(badge)
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .child(div().w(px(12.0)))
+                                            .child(
+                                                div()
+                                                    .w(px(18.0))
+                                                    .h(px(15.0))
+                                                    .rounded(px(3.0))
+                                                    .bg(rgba((badge_color & 0xffffff00) | 0x26))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(9.0))
+                                                    .text_color(rgba(badge_color))
+                                                    .child(badge),
+                                            )
                                             .into_any_element()
                                     };
 
@@ -1415,8 +1505,8 @@ impl MorselApp {
                                         .flex_row()
                                         .items_center()
                                         .justify_between()
-                                        .h(px(26.0))
-                                        .pl(px(indent))
+                                        .h(px(25.0))
+                                        .pl(px(6.0))
                                         .pr(px(6.0))
                                         .rounded(px(6.0))
                                         .bg(if active || selected {
@@ -1426,7 +1516,20 @@ impl MorselApp {
                                         })
                                         .cursor_pointer()
                                         .hover(|s| s.bg(rgba(t.bg_hover)))
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                                this.selected_tree_path = Some(path_right.clone());
+                                                this.tree_menu = Some(TreeContextMenu {
+                                                    pos: e.position,
+                                                    path: path_right.clone(),
+                                                    is_dir,
+                                                });
+                                                cx.notify();
+                                            }),
+                                        )
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.tree_menu = None;
                                             this.selected_tree_path = Some(path.clone());
                                             if is_dir {
                                                 if this.expanded_dirs.contains(&path) {
@@ -1445,22 +1548,32 @@ impl MorselApp {
                                                 .flex()
                                                 .flex_row()
                                                 .items_center()
-                                                .gap(px(6.0))
+                                                .h_full()
                                                 .min_w_0()
                                                 .flex_1()
-                                                .child(leading)
+                                                .children(indent_guides)
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
-                                                        .text_color(if active {
-                                                            rgba(t.fg)
-                                                        } else if git_badge.is_some() {
-                                                            rgba(t.warn_fg)
-                                                        } else {
-                                                            rgba(t.fg_muted)
-                                                        })
-                                                        .overflow_hidden()
-                                                        .child(row.name),
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(leading)
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.5))
+                                                                .text_color(if active {
+                                                                    rgba(t.fg)
+                                                                } else if git_badge.is_some() {
+                                                                    rgba(t.warn_fg)
+                                                                } else {
+                                                                    rgba(t.fg_muted)
+                                                                })
+                                                                .overflow_hidden()
+                                                                .child(row.name),
+                                                        ),
                                                 ),
                                         )
                                         .child(
@@ -1792,6 +1905,7 @@ impl MorselApp {
                                 .map(|(offset, e)| {
                                     let idx = start + offset;
                                     let rel = e.path.clone();
+                                    let rel_discard = e.path.clone();
                                     let rel_diff = e.path.clone();
                                     let staged = e.staged;
                                     div()
@@ -1835,25 +1949,74 @@ impl MorselApp {
                                         )
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!("scm-act-{idx}")))
-                                                .p(px(3.0))
-                                                .rounded(px(4.0))
-                                                .hover(|s| s.bg(rgba(t.bg_island_elevated)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if staged {
-                                                        this.run_git(
-                                                            &["reset", "HEAD", "--", &rel],
-                                                            cx,
-                                                        );
-                                                    } else {
-                                                        this.run_git(&["add", "--", &rel], cx);
-                                                    }
-                                                }))
-                                                .child(icon(
-                                                    if staged { "minus" } else { "plus" },
-                                                    11.0,
-                                                    rgba(t.fg_muted).into(),
-                                                )),
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(2.0))
+                                                .children(if !staged {
+                                                    Some(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "scm-disc-{idx}"
+                                                            )))
+                                                            .p(px(3.0))
+                                                            .rounded(px(4.0))
+                                                            .hover(|s| s.bg(rgba(t.danger_bg)))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.run_git(
+                                                                        &[
+                                                                            "checkout",
+                                                                            "--",
+                                                                            &rel_discard,
+                                                                        ],
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(icon(
+                                                                "rotate-ccw",
+                                                                11.0,
+                                                                rgba(t.fg_muted).into(),
+                                                            )),
+                                                    )
+                                                } else {
+                                                    None
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "scm-act-{idx}"
+                                                        )))
+                                                        .p(px(3.0))
+                                                        .rounded(px(4.0))
+                                                        .hover(|s| {
+                                                            s.bg(rgba(t.bg_island_elevated))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if staged {
+                                                                    this.run_git(
+                                                                        &[
+                                                                            "reset", "HEAD",
+                                                                            "--", &rel,
+                                                                        ],
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    this.run_git(
+                                                                        &["add", "--", &rel],
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(icon(
+                                                            if staged { "minus" } else { "plus" },
+                                                            11.0,
+                                                            rgba(t.fg_muted).into(),
+                                                        )),
+                                                ),
                                         )
                                 })
                                 .collect()
@@ -3334,6 +3497,188 @@ impl MorselApp {
             .into_any_element()
     }
 
+    fn render_tree_context_menu(&self, menu: &TreeContextMenu, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let path = menu.path.clone();
+        let is_dir = menu.is_dir;
+        let is_extra_root = is_dir
+            && self.roots.len() > 1
+            && self.roots.iter().skip(1).any(|r| r == &path);
+        let name_for_ren = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .text_color(rgba(t.fg))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(t.bg_hover)))
+                .child(label)
+        };
+
+        let p_open = path.clone();
+        let p_split = path.clone();
+        let p_new_f = path.clone();
+        let p_new_d = path.clone();
+        let p_ren = path.clone();
+        let p_del = path.clone();
+        let p_cp = path.clone();
+        let p_cpr = path.clone();
+        let p_rev = path.clone();
+        let p_add = path.clone();
+        let p_rem = path.clone();
+
+        div()
+            .id("tree-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tree_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.tree_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("tree-menu-card")
+                    .absolute()
+                    .left(menu.pos.x)
+                    .top(menu.pos.y)
+                    .w(px(200.0))
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(t.bg_island_elevated))
+                    .border_1()
+                    .border_color(rgba(t.border))
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+                    .children(if !is_dir {
+                        Some(
+                            item("tm-open", "Open").on_click(cx.listener(move |this, _, window, cx| {
+                                this.tree_menu = None;
+                                this.open_file_at(&p_open, None, None, Some(window), cx);
+                            })),
+                        )
+                    } else {
+                        None
+                    })
+                    .children(if !is_dir {
+                        Some(
+                            item("tm-split", "Open to the Side").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.tree_menu = None;
+                                    this.open_file_at(&p_split, None, None, Some(window), cx);
+                                    this.split_open = true;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    } else {
+                        None
+                    })
+                    .child(item("tm-new-file", "New File").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.tree_menu = None;
+                            this.selected_tree_path = Some(p_new_f.clone());
+                            this.new_entry_prompt = Some(false);
+                            this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(item("tm-new-dir", "New Folder").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.tree_menu = None;
+                            this.selected_tree_path = Some(p_new_d.clone());
+                            this.new_entry_prompt = Some(true);
+                            this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(item("tm-rename", "Rename").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.tree_menu = None;
+                            this.rename_target = Some(p_ren.clone());
+                            this.rename_input
+                                .update(cx, |ti, cx| ti.set_text(name_for_ren.clone(), true, cx));
+                            this.rename_input.read(cx).focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(item("tm-delete", "Delete").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.tree_menu = None;
+                            this.delete_tree_entry(&p_del, cx);
+                        },
+                    )))
+                    .child(div().h(px(1.0)).my(px(3.0)).bg(rgba(t.border_subtle)))
+                    .child(item("tm-copy-path", "Copy Path").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.tree_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                p_cp.to_string_lossy().to_string(),
+                            ));
+                            cx.notify();
+                        },
+                    )))
+                    .child(item("tm-copy-rel", "Copy Relative Path").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.tree_menu = None;
+                            let rel = this
+                                .roots
+                                .iter()
+                                .find_map(|r| p_cpr.strip_prefix(r).ok())
+                                .map(|p| p.to_string_lossy().to_string())
+                                .unwrap_or_else(|| p_cpr.to_string_lossy().to_string());
+                            cx.write_to_clipboard(ClipboardItem::new_string(rel));
+                            cx.notify();
+                        },
+                    )))
+                    .child(item("tm-reveal", "Reveal in Explorer").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.tree_menu = None;
+                            this.reveal_in_os(&p_rev);
+                            cx.notify();
+                        },
+                    )))
+                    .children(if is_dir {
+                        Some(item("tm-add-root", "Add Folder to Workspace").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.tree_menu = None;
+                                this.add_folder_root(p_add.clone(), cx);
+                            },
+                        )))
+                    } else {
+                        None
+                    })
+                    .children(if is_extra_root {
+                        Some(item("tm-rem-root", "Remove from Workspace").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.tree_menu = None;
+                                this.remove_folder_root(&p_rem, cx);
+                            },
+                        )))
+                    } else {
+                        None
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_notifications_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         div()
@@ -3580,6 +3925,7 @@ impl Render for MorselApp {
                 this.notifications_open = false;
                 this.new_entry_prompt = None;
                 this.rename_target = None;
+                this.tree_menu = None;
                 cx.notify();
             }))
             .child(titlebar)
@@ -3687,5 +4033,10 @@ impl Render for MorselApp {
             } else {
                 None
             })
+            .children(
+                self.tree_menu
+                    .as_ref()
+                    .map(|menu| self.render_tree_context_menu(menu, cx)),
+            )
     }
 }
