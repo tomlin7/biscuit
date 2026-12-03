@@ -6,7 +6,7 @@ use gpui::{
     WindowControlArea, WindowOptions,
 };
 
-use crate::state::{global_settings, GlobalSettings, SettingsCategory};
+use crate::state::{global_settings, BackdropMode, GlobalSettings, SettingsCategory};
 use crate::style::{icon, icon_button, theme, ThemeKind, CONTROL_RADIUS};
 use crate::text_input::{Changed as InputChanged, TextInput};
 
@@ -185,6 +185,55 @@ impl Render for SettingsWindow {
                 .child(
                     div()
                         .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgba(t.fg_muted))
+                                .child("Window Backdrop"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .children(BackdropMode::ALL.into_iter().map(|mode| {
+                                    let active = s.backdrop == mode;
+                                    div()
+                                        .id(SharedString::from(format!("sw-bd-{}", mode.label())))
+                                        .px(px(14.0))
+                                        .py(px(8.0))
+                                        .rounded(px(CONTROL_RADIUS))
+                                        .bg(if active { rgba(t.accent) } else { rgba(t.bg_island) })
+                                        .border_1()
+                                        .border_color(rgba(t.border_subtle))
+                                        .text_size(px(12.5))
+                                        .text_color(if active {
+                                            rgba(t.fg_inverse)
+                                        } else {
+                                            rgba(t.fg)
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                            let store = cx.global::<GlobalSettings>().0.clone();
+                                            store.update(cx, |st, cx| {
+                                                st.update(|cfg| cfg.backdrop = mode);
+                                                cx.notify();
+                                            });
+                                            window.set_background_appearance(
+                                                WindowBackgroundAppearance::Opaque,
+                                            );
+                                            window.set_background_appearance(mode.to_gpui());
+                                        }))
+                                        .child(mode.label())
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
@@ -351,9 +400,15 @@ impl Render for SettingsWindow {
                 .into_any_element(),
         };
 
+        let root_bg = if s.backdrop == BackdropMode::Off {
+            t.bg_root
+        } else {
+            0x00000048
+        };
+
         div()
             .size_full()
-            .bg(rgba(t.bg_root))
+            .bg(rgba(root_bg))
             .text_color(rgba(t.fg))
             .flex()
             .flex_col()
@@ -444,9 +499,11 @@ impl Render for SettingsWindow {
 }
 
 pub fn open_settings_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(620.0), px(480.0)), cx);
+    let bounds = Bounds::centered(None, size(px(620.0), px(500.0)), cx);
+    let backdrop = global_settings(cx).backdrop.to_gpui();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_background: backdrop,
         titlebar: Some(TitlebarOptions {
             title: Some("Morsel Settings".into()),
             appears_transparent: true,
@@ -455,135 +512,4 @@ pub fn open_settings_window(cx: &mut App) {
         ..Default::default()
     };
     let _ = cx.open_window(options, |_window, cx| cx.new(SettingsWindow::new));
-}
-
-struct AcrylicTestWindow {
-    mode: &'static str,
-}
-
-impl Render for AcrylicTestWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        let pill = |id: &'static str,
-                    label: &'static str,
-                    bg_mode: WindowBackgroundAppearance,
-                    cx: &mut Context<Self>| {
-            let active = self.mode == label;
-            div()
-                .id(id)
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(999.0))
-                .bg(if active { rgba(t.accent) } else { rgba(0xffffff18) })
-                .text_size(px(12.0))
-                .text_color(if active { rgba(t.fg_inverse) } else { rgba(t.fg) })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.mode = label;
-                    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-                    window.set_background_appearance(bg_mode);
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        div()
-            .size_full()
-            .bg(rgba(0x14141470))
-            .text_color(rgba(t.fg))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(34.0))
-                    .w_full()
-                    .px(px(10.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg))
-                            .child("Acrylic Test"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .child(
-                        div()
-                            .id("ac-close")
-                            .w(px(28.0))
-                            .h(px(24.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|st| st.bg(rgba(0xe81123ff)))
-                            .on_click(|_, window, _| window.remove_window())
-                            .child(icon("window-close", 11.0, rgba(t.fg).into())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgba(t.fg))
-                            .child(format!("Backdrop: {}", self.mode)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(pill(
-                                "ac-blur",
-                                "Acrylic",
-                                WindowBackgroundAppearance::Blurred,
-                                cx,
-                            ))
-                            .child(pill(
-                                "ac-mica",
-                                "Mica",
-                                WindowBackgroundAppearance::MicaBackdrop,
-                                cx,
-                            ))
-                            .child(pill(
-                                "ac-alt",
-                                "Mica Alt",
-                                WindowBackgroundAppearance::MicaAltBackdrop,
-                                cx,
-                            )),
-                    ),
-            )
-    }
-}
-
-pub fn open_acrylic_test_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(360.0), px(220.0)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_background: WindowBackgroundAppearance::Blurred,
-        titlebar: Some(TitlebarOptions {
-            title: Some("Acrylic Test".into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let _ = cx.open_window(options, |_window, cx| {
-        cx.new(|_| AcrylicTestWindow { mode: "Acrylic" })
-    });
 }
