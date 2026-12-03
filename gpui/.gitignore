@@ -1,0 +1,12 @@
+target/
+
+# Recreated by scripts/vendor-gpui.sh
+vendor/
+
+# The audit the work is run from: kept on the owner's machine, not in git.
+roadmap.html
+
+# Local noise
+.DS_Store
+*.log
+__pycache__/

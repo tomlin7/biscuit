@@ -1,0 +1,17 @@
+diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
+index faf27e036b..9dfde9802a 100644
+--- a/crates/gpui_macos/src/window.rs
++++ b/crates/gpui_macos/src/window.rs
+@@ -929,6 +929,12 @@ impl MacWindow {
+                 if titlebar.appears_transparent {
+                     style_mask |= NSWindowStyleMask::NSFullSizeContentViewWindowMask;
+                 }
++            } else if matches!(kind, WindowKind::PopUp) {
++                // A pop-up without a title bar has none at all, hidden or
++                // not. AppKit keeps a titled window out from under the menu
++                // bar, which a pop-up laid over a fullscreen window has to
++                // be, and draws a rim around it.
++                style_mask = NSWindowStyleMask::NSBorderlessWindowMask;
+             } else {
+                 style_mask = NSWindowStyleMask::NSTitledWindowMask
+                     | NSWindowStyleMask::NSFullSizeContentViewWindowMask;
