@@ -13,6 +13,7 @@ pub struct TerminalSession {
     pub shell: String,
     pub cwd: PathBuf,
     pub lines: Vec<String>,
+    pub busy: bool,
 }
 
 impl TerminalSession {
@@ -23,91 +24,88 @@ impl TerminalSession {
             shell: shell.to_string(),
             cwd: cwd.clone(),
             lines: vec![format!("Morsel Terminal ({shell}) — {}", cwd.display())],
+            busy: false,
         }
     }
+}
 
-    pub fn exec_sync(&mut self, command: &str) -> Result<(), String> {
-        let trimmed = command.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        self.lines.push(format!("$ {trimmed}"));
-
-        if let Some(rest) = trimmed.strip_prefix("cd ") {
-            let target = rest.trim().trim_matches('"');
-            let next = if Path::new(target).is_absolute() {
-                PathBuf::from(target)
-            } else {
-                self.cwd.join(target)
-            };
-            if next.is_dir() {
-                self.cwd = next;
-                self.lines.push(format!("cwd: {}", self.cwd.display()));
-            } else {
-                self.lines.push(format!("cd: directory not found: {target}"));
-            }
-            return Ok(());
-        }
-
-        if trimmed == "clear" || trimmed == "cls" {
-            self.lines.clear();
-            return Ok(());
-        }
-
-        let mut cmd = match self.shell.as_str() {
-            "cmd" => {
-                let mut c = std::process::Command::new("cmd");
-                c.args(["/C", trimmed]);
-                c
-            }
-            "bash" => {
-                let mut c = std::process::Command::new("bash");
-                c.args(["-lc", trimmed]);
-                c
-            }
-            _ => {
-                #[cfg(target_os = "windows")]
-                {
-                    let mut c = std::process::Command::new("powershell");
-                    c.args(["-NoProfile", "-Command", trimmed]);
-                    c
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let mut c = std::process::Command::new("sh");
-                    c.args(["-c", trimmed]);
-                    c
-                }
-            }
+pub fn run_shell_command(
+    shell: &str,
+    cwd: &Path,
+    command: &str,
+) -> (Vec<String>, Option<PathBuf>, bool) {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), None, false);
+    }
+    if let Some(rest) = trimmed.strip_prefix("cd ") {
+        let target = rest.trim().trim_matches('"');
+        let next = if Path::new(target).is_absolute() {
+            PathBuf::from(target)
+        } else {
+            cwd.join(target)
         };
-        cmd.current_dir(&self.cwd);
+        if next.is_dir() {
+            return (vec![format!("cwd: {}", next.display())], Some(next), false);
+        }
+        return (
+            vec![format!("cd: directory not found: {target}")],
+            None,
+            false,
+        );
+    }
+    if trimmed == "clear" || trimmed == "cls" {
+        return (Vec::new(), None, true);
+    }
 
-        match cmd.output() {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                for l in stdout.lines() {
-                    self.lines.push(l.to_string());
-                }
-                for l in stderr.lines() {
-                    self.lines.push(format!("[err] {l}"));
-                }
-                if !out.status.success() {
-                    self.lines.push(format!("[exit {}]", out.status.code().unwrap_or(-1)));
-                }
-                if self.lines.len() > 500 {
-                    let drain = self.lines.len() - 500;
-                    self.lines.drain(0..drain);
-                }
-                Ok(())
+    let mut cmd = match shell {
+        "cmd" => {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", trimmed]);
+            c
+        }
+        "bash" => {
+            let mut c = std::process::Command::new("bash");
+            c.args(["-lc", trimmed]);
+            c
+        }
+        _ => {
+            #[cfg(target_os = "windows")]
+            {
+                let mut c = std::process::Command::new("powershell");
+                c.args(["-NoProfile", "-Command", trimmed]);
+                c
             }
-            Err(e) => {
-                let msg = format!("Failed to spawn {}: {e}", self.shell);
-                self.lines.push(msg.clone());
-                Err(msg)
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut c = std::process::Command::new("sh");
+                c.args(["-c", trimmed]);
+                c
             }
         }
+    };
+    cmd.current_dir(cwd);
+
+    let mut out_lines = Vec::new();
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            for l in stdout.lines() {
+                out_lines.push(l.to_string());
+            }
+            for l in stderr.lines() {
+                out_lines.push(format!("[err] {l}"));
+            }
+            if !out.status.success() {
+                out_lines.push(format!("[exit {}]", out.status.code().unwrap_or(-1)));
+            }
+        }
+        Err(e) => {
+            out_lines.push(format!("Failed to spawn {shell}: {e}"));
+        }
     }
+    (out_lines, None, false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

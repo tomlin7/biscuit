@@ -3,9 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{div, img, prelude::*, px, rgba, AnyElement, IntoElement, SharedString};
+use gpui::{
+    div, img, prelude::*, px, rgba, AnyElement, IntoElement, ScrollWheelEvent, SharedString,
+};
 
-use crate::state::{language_from_path, AppSettings, RecentHistory};
+use crate::state::{language_from_path, scan_outline, AppSettings, RecentHistory};
 use crate::style::{icon, theme, CONTROL_RADIUS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub struct EditorTab {
     pub pinned: bool,
     pub cursor_line: usize,
     pub cursor_col: usize,
-    pub selected_all: bool,
+    pub selection_anchor: Option<(usize, usize)>,
     pub scroll_line: usize,
     pub eol: Eol,
     pub undo_stack: Vec<(Vec<String>, usize, usize)>,
@@ -77,7 +79,7 @@ impl EditorTab {
             pinned: false,
             cursor_line: 0,
             cursor_col: 0,
-            selected_all: false,
+            selection_anchor: None,
             scroll_line: 0,
             eol: Eol::Lf,
             undo_stack: Vec::new(),
@@ -99,7 +101,7 @@ impl EditorTab {
             pinned: false,
             cursor_line: 0,
             cursor_col: 0,
-            selected_all: false,
+            selection_anchor: None,
             scroll_line: 0,
             eol: Eol::Lf,
             undo_stack: Vec::new(),
@@ -129,7 +131,7 @@ impl EditorTab {
                 pinned: false,
                 cursor_line: 0,
                 cursor_col: 0,
-                selected_all: false,
+                selection_anchor: None,
                 scroll_line: 0,
                 eol: Eol::Lf,
                 undo_stack: Vec::new(),
@@ -154,7 +156,7 @@ impl EditorTab {
                 pinned: false,
                 cursor_line: 0,
                 cursor_col: 0,
-                selected_all: false,
+                selection_anchor: None,
                 scroll_line: 0,
                 eol: Eol::Lf,
                 undo_stack: Vec::new(),
@@ -195,7 +197,7 @@ impl EditorTab {
             pinned: false,
             cursor_line: 0,
             cursor_col: 0,
-            selected_all: false,
+            selection_anchor: None,
             scroll_line: 0,
             eol,
             undo_stack: Vec::new(),
@@ -217,7 +219,7 @@ impl EditorTab {
             pinned: false,
             cursor_line: 0,
             cursor_col: 0,
-            selected_all: false,
+            selection_anchor: None,
             scroll_line: 0,
             eol: Eol::Lf,
             undo_stack: Vec::new(),
@@ -238,6 +240,84 @@ impl EditorTab {
         self.redo_stack.clear();
     }
 
+    pub fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let cursor = (self.cursor_line, self.cursor_col);
+        if anchor == cursor {
+            None
+        } else if anchor < cursor {
+            Some((anchor, cursor))
+        } else {
+            Some((cursor, anchor))
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        self.selection_anchor = Some((0, 0));
+        self.cursor_line = self.lines.len() - 1;
+        self.cursor_col = self.current_line_len();
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let ((sl, sc), (el, ec)) = self.selection_range()?;
+        if sl == el {
+            let line = self.lines.get(sl)?;
+            let start = Self::byte_idx_at_char(line, sc);
+            let end = Self::byte_idx_at_char(line, ec);
+            return Some(line[start..end].to_string());
+        }
+        let mut out = Vec::new();
+        for l in sl..=el {
+            let Some(line) = self.lines.get(l) else {
+                continue;
+            };
+            if l == sl {
+                let start = Self::byte_idx_at_char(line, sc);
+                out.push(line[start..].to_string());
+            } else if l == el {
+                let end = Self::byte_idx_at_char(line, ec);
+                out.push(line[..end].to_string());
+            } else {
+                out.push(line.clone());
+            }
+        }
+        Some(out.join("\n"))
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(((sl, sc), (el, ec))) = self.selection_range() else {
+            return false;
+        };
+        if sl == el {
+            if let Some(line) = self.lines.get_mut(sl) {
+                let start = Self::byte_idx_at_char(line, sc);
+                let end = Self::byte_idx_at_char(line, ec);
+                line.replace_range(start..end, "");
+            }
+        } else {
+            let head = self
+                .lines
+                .get(sl)
+                .map(|l| l[..Self::byte_idx_at_char(l, sc)].to_string())
+                .unwrap_or_default();
+            let tail = self
+                .lines
+                .get(el)
+                .map(|l| l[Self::byte_idx_at_char(l, ec)..].to_string())
+                .unwrap_or_default();
+            self.lines.drain(sl..=el);
+            self.lines.insert(sl, format!("{head}{tail}"));
+        }
+        self.cursor_line = sl;
+        self.cursor_col = sc;
+        self.selection_anchor = None;
+        self.dirty = true;
+        true
+    }
+
     pub fn undo(&mut self) {
         if let Some((lines, line, col)) = self.undo_stack.pop() {
             self.redo_stack
@@ -246,7 +326,7 @@ impl EditorTab {
             self.cursor_line = line.min(self.lines.len().saturating_sub(1));
             self.cursor_col = col.min(self.current_line_len());
             self.dirty = true;
-            self.selected_all = false;
+            self.selection_anchor = None;
         }
     }
 
@@ -258,7 +338,7 @@ impl EditorTab {
             self.cursor_line = line.min(self.lines.len().saturating_sub(1));
             self.cursor_col = col.min(self.current_line_len());
             self.dirty = true;
-            self.selected_all = false;
+            self.selection_anchor = None;
         }
     }
 
@@ -281,12 +361,7 @@ impl EditorTab {
             return;
         }
         self.push_undo();
-        if self.selected_all {
-            self.lines = vec![String::new()];
-            self.cursor_line = 0;
-            self.cursor_col = 0;
-            self.selected_all = false;
-        }
+        self.delete_selection();
         for ch in s.chars() {
             if ch == '\n' {
                 self.newline_inner();
@@ -306,7 +381,7 @@ impl EditorTab {
             return;
         }
         self.push_undo();
-        self.selected_all = false;
+        self.delete_selection();
         self.newline_inner();
         self.dirty = true;
     }
@@ -332,12 +407,7 @@ impl EditorTab {
             return;
         }
         self.push_undo();
-        if self.selected_all {
-            self.lines = vec![String::new()];
-            self.cursor_line = 0;
-            self.cursor_col = 0;
-            self.selected_all = false;
-            self.dirty = true;
+        if self.delete_selection() {
             return;
         }
         if self.cursor_col > 0 {
@@ -365,6 +435,9 @@ impl EditorTab {
             return;
         }
         self.push_undo();
+        if self.delete_selection() {
+            return;
+        }
         let line_len = self.current_line_len();
         if self.cursor_col < line_len {
             if let Some(line) = self.lines.get_mut(self.cursor_line) {
@@ -381,8 +454,18 @@ impl EditorTab {
         self.dirty = true;
     }
 
-    pub fn move_left(&mut self) {
-        self.selected_all = false;
+    fn update_selection(&mut self, extend: bool) {
+        if extend {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some((self.cursor_line, self.cursor_col));
+            }
+        } else {
+            self.selection_anchor = None;
+        }
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        self.update_selection(extend);
         if self.cursor_col > 0 {
             self.cursor_col -= 1;
         } else if self.cursor_line > 0 {
@@ -392,8 +475,8 @@ impl EditorTab {
         self.ensure_cursor_visible(28);
     }
 
-    pub fn move_right(&mut self) {
-        self.selected_all = false;
+    pub fn move_right(&mut self, extend: bool) {
+        self.update_selection(extend);
         let len = self.current_line_len();
         if self.cursor_col < len {
             self.cursor_col += 1;
@@ -404,8 +487,8 @@ impl EditorTab {
         self.ensure_cursor_visible(28);
     }
 
-    pub fn move_up(&mut self) {
-        self.selected_all = false;
+    pub fn move_up(&mut self, extend: bool) {
+        self.update_selection(extend);
         if self.cursor_line > 0 {
             self.cursor_line -= 1;
             self.cursor_col = self.cursor_col.min(self.current_line_len());
@@ -413,8 +496,8 @@ impl EditorTab {
         self.ensure_cursor_visible(28);
     }
 
-    pub fn move_down(&mut self) {
-        self.selected_all = false;
+    pub fn move_down(&mut self, extend: bool) {
+        self.update_selection(extend);
         if self.cursor_line + 1 < self.lines.len() {
             self.cursor_line += 1;
             self.cursor_col = self.cursor_col.min(self.current_line_len());
@@ -422,14 +505,158 @@ impl EditorTab {
         self.ensure_cursor_visible(28);
     }
 
-    pub fn move_home(&mut self) {
-        self.selected_all = false;
+    pub fn move_home(&mut self, extend: bool) {
+        self.update_selection(extend);
         self.cursor_col = 0;
     }
 
-    pub fn move_end(&mut self) {
-        self.selected_all = false;
+    pub fn move_end(&mut self, extend: bool) {
+        self.update_selection(extend);
         self.cursor_col = self.current_line_len();
+    }
+
+    pub fn word_left(&mut self, extend: bool) {
+        self.update_selection(extend);
+        if self.cursor_col == 0 {
+            if self.cursor_line > 0 {
+                self.cursor_line -= 1;
+                self.cursor_col = self.current_line_len();
+            }
+            return;
+        }
+        if let Some(line) = self.lines.get(self.cursor_line) {
+            let chars: Vec<char> = line.chars().collect();
+            let mut c = self.cursor_col.min(chars.len());
+            while c > 0 && !chars[c - 1].is_alphanumeric() && chars[c - 1] != '_' {
+                c -= 1;
+            }
+            while c > 0 && (chars[c - 1].is_alphanumeric() || chars[c - 1] == '_') {
+                c -= 1;
+            }
+            self.cursor_col = c;
+        }
+    }
+
+    pub fn word_right(&mut self, extend: bool) {
+        self.update_selection(extend);
+        let len = self.current_line_len();
+        if self.cursor_col >= len {
+            if self.cursor_line + 1 < self.lines.len() {
+                self.cursor_line += 1;
+                self.cursor_col = 0;
+            }
+            return;
+        }
+        if let Some(line) = self.lines.get(self.cursor_line) {
+            let chars: Vec<char> = line.chars().collect();
+            let mut c = self.cursor_col;
+            while c < chars.len() && (chars[c].is_alphanumeric() || chars[c] == '_') {
+                c += 1;
+            }
+            while c < chars.len() && !chars[c].is_alphanumeric() && chars[c] != '_' {
+                c += 1;
+            }
+            self.cursor_col = c;
+        }
+    }
+
+    pub fn page_up(&mut self, extend: bool) {
+        self.update_selection(extend);
+        self.cursor_line = self.cursor_line.saturating_sub(24);
+        self.cursor_col = self.cursor_col.min(self.current_line_len());
+        self.ensure_cursor_visible(28);
+    }
+
+    pub fn page_down(&mut self, extend: bool) {
+        self.update_selection(extend);
+        self.cursor_line = (self.cursor_line + 24).min(self.lines.len().saturating_sub(1));
+        self.cursor_col = self.cursor_col.min(self.current_line_len());
+        self.ensure_cursor_visible(28);
+    }
+
+    pub fn move_line_up(&mut self) {
+        if self.kind != TabKind::Text || self.cursor_line == 0 {
+            return;
+        }
+        self.push_undo();
+        self.lines.swap(self.cursor_line, self.cursor_line - 1);
+        self.cursor_line -= 1;
+        self.dirty = true;
+    }
+
+    pub fn move_line_down(&mut self) {
+        if self.kind != TabKind::Text || self.cursor_line + 1 >= self.lines.len() {
+            return;
+        }
+        self.push_undo();
+        self.lines.swap(self.cursor_line, self.cursor_line + 1);
+        self.cursor_line += 1;
+        self.dirty = true;
+    }
+
+    pub fn copy_line_down(&mut self) {
+        if self.kind != TabKind::Text {
+            return;
+        }
+        if let Some(line) = self.lines.get(self.cursor_line).cloned() {
+            self.push_undo();
+            self.lines.insert(self.cursor_line + 1, line);
+            self.cursor_line += 1;
+            self.dirty = true;
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max_scroll = self.lines.len().saturating_sub(1);
+        if delta < 0 {
+            self.scroll_line = self.scroll_line.saturating_sub(delta.unsigned_abs());
+        } else {
+            self.scroll_line = (self.scroll_line + delta as usize).min(max_scroll);
+        }
+    }
+
+    pub fn find_matches(&self, query: &str) -> Vec<(usize, usize)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let q_low = query.to_lowercase();
+        let mut out = Vec::new();
+        for (idx, line) in self.lines.iter().enumerate() {
+            if let Some(byte_col) = line.to_lowercase().find(&q_low) {
+                let char_col = line[..byte_col.min(line.len())].chars().count();
+                out.push((idx + 1, char_col + 1));
+            }
+        }
+        out
+    }
+
+    pub fn jump_next_match(&mut self, query: &str) {
+        let matches = self.find_matches(query);
+        if matches.is_empty() {
+            return;
+        }
+        let cur = (self.cursor_line + 1, self.cursor_col + 1);
+        let next = matches
+            .iter()
+            .find(|&&(l, c)| (l, c) > cur)
+            .copied()
+            .unwrap_or(matches[0]);
+        self.jump_to(next.0, next.1);
+    }
+
+    pub fn jump_prev_match(&mut self, query: &str) {
+        let matches = self.find_matches(query);
+        if matches.is_empty() {
+            return;
+        }
+        let cur = (self.cursor_line + 1, self.cursor_col + 1);
+        let prev = matches
+            .iter()
+            .rev()
+            .find(|&&(l, c)| (l, c) < cur)
+            .copied()
+            .unwrap_or(*matches.last().unwrap());
+        self.jump_to(prev.0, prev.1);
     }
 
     pub fn jump_to(&mut self, line_1_based: usize, col_1_based: usize) {
@@ -654,17 +881,42 @@ fn is_keyword(w: &str) -> bool {
     )
 }
 
-pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &str) -> AnyElement {
+pub fn active_enclosing_symbol(tab: &EditorTab) -> Option<(String, &'static str, usize)> {
+    let syms = scan_outline(&tab.lines, &tab.language);
+    syms.into_iter()
+        .filter(|s| s.line <= tab.cursor_line + 1)
+        .last()
+        .map(|s| (s.name, s.kind, s.line))
+}
+
+pub fn render_text_editor<V: 'static>(
+    tab: &EditorTab,
+    settings: &AppSettings,
+    find_query: &str,
+    cx: &mut gpui::Context<V>,
+    on_click_line: impl Fn(&mut V, usize, &mut gpui::Context<V>) + Clone + 'static,
+    on_scroll: impl Fn(&mut V, isize, &mut gpui::Context<V>) + Clone + 'static,
+) -> AnyElement {
     let t = theme();
-    let max_rows = 34;
+    let max_rows = 36;
     let start = tab.scroll_line.min(tab.lines.len().saturating_sub(1));
     let end = (start + max_rows).min(tab.lines.len());
     let q_lower = find_query.to_lowercase();
+    let sel_range = tab.selection_range();
+
+    let sticky = if tab.scroll_line > 0 {
+        active_enclosing_symbol(tab)
+    } else {
+        None
+    };
 
     let mut rows = Vec::new();
     for line_idx in start..end {
         let line_text = &tab.lines[line_idx];
         let is_current = line_idx == tab.cursor_line;
+        let is_selected = sel_range
+            .map(|((sl, _), (el, _))| line_idx >= sl && line_idx <= el)
+            .unwrap_or(false);
         let line_no = if settings.relative_line_numbers && !is_current {
             line_idx.abs_diff(tab.cursor_line)
         } else {
@@ -674,7 +926,7 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
         let spans = highlight_line(line_text, &tab.language);
         let has_match = !q_lower.is_empty() && line_text.to_lowercase().contains(&q_lower);
 
-        let row_bg = if tab.selected_all || has_match {
+        let row_bg = if is_selected || has_match {
             rgba(t.accent_soft)
         } else if is_current {
             rgba(t.bg_hover)
@@ -685,7 +937,7 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
         let mut content_el = div()
             .flex()
             .flex_row()
-            .flex_wrap()
+            .when(settings.word_wrap, |d| d.flex_wrap())
             .items_center()
             .flex_1()
             .min_w_0()
@@ -709,8 +961,10 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
             );
         }
 
+        let click_cb = on_click_line.clone();
         rows.push(
             div()
+                .id(SharedString::from(format!("ed-line-{line_idx}")))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -718,6 +972,8 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
                 .min_h(px(settings.font_size + 7.0))
                 .px(px(8.0))
                 .bg(row_bg)
+                .cursor_text()
+                .on_click(cx.listener(move |this, _, _, cx| click_cb(this, line_idx, cx)))
                 .child(
                     div()
                         .w(px(46.0))
@@ -736,12 +992,25 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
         );
     }
 
+    let scroll_cb = on_scroll.clone();
     let mut editor_body = div()
         .flex()
         .flex_row()
         .flex_1()
         .min_h_0()
         .overflow_hidden()
+        .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+            let dy = match event.delta {
+                gpui::ScrollDelta::Lines(p) => -p.y.round() as isize * 3,
+                gpui::ScrollDelta::Pixels(p) => {
+                    let y: f32 = p.y.into();
+                    if y > 0.0 { -3 } else if y < 0.0 { 3 } else { 0 }
+                }
+            };
+            if dy != 0 {
+                scroll_cb(this, dy, cx);
+            }
+        }))
         .child(
             div()
                 .id("editor-scroll")
@@ -749,9 +1018,37 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .py(px(8.0))
-                .overflow_y_scroll()
-                .children(rows),
+                .children(sticky.map(|(name, kind, line)| {
+                    let jump_cb = on_click_line.clone();
+                    div()
+                        .id("sticky-outline")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(16.0))
+                        .py(px(4.0))
+                        .bg(rgba(t.bg_island_elevated))
+                        .border_b_1()
+                        .border_color(rgba(t.border_subtle))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            jump_cb(this, line.saturating_sub(1), cx);
+                        }))
+                        .child(div().text_color(rgba(t.accent)).child(kind))
+                        .child(div().text_color(rgba(t.fg)).child(name))
+                        .into_any_element()
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .py(px(6.0))
+                        .overflow_hidden()
+                        .children(rows),
+                ),
         );
 
     if settings.minimap {
@@ -763,16 +1060,20 @@ pub fn render_text_editor(tab: &EditorTab, settings: &AppSettings, find_query: &
             .map(|(i, l)| {
                 let w = (l.len().min(60) as f32) * 0.9;
                 let active = i == tab.cursor_line;
+                let mm_cb = on_click_line.clone();
                 div()
+                    .id(SharedString::from(format!("mm-{i}")))
                     .h(px(3.0))
                     .mb(px(1.0))
                     .w(px(w.max(4.0)))
                     .rounded(px(1.0))
+                    .cursor_pointer()
                     .bg(if active {
                         rgba(t.accent)
                     } else {
                         rgba(t.fg_dim)
                     })
+                    .on_click(cx.listener(move |this, _, _, cx| mm_cb(this, i, cx)))
                     .into_any_element()
             })
             .collect();
@@ -1156,135 +1457,217 @@ pub fn render_welcome_view<V: 'static>(
         })
         .collect();
 
+    let action_card = |id: &'static str,
+                       icon_name: &'static str,
+                       title: &'static str,
+                       subtitle: &'static str| {
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(8.0))
+            .bg(rgba(t.bg_island_elevated))
+            .border_1()
+            .border_color(rgba(t.border_subtle))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(t.bg_hover)).border_color(rgba(t.border)))
+            .child(
+                div()
+                    .size(px(30.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(t.accent_soft))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(icon_name, 15.0, rgba(t.accent).into())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().text_size(px(13.0)).text_color(rgba(t.fg)).child(title))
+                    .child(div().text_size(px(11.5)).text_color(rgba(t.fg_muted)).child(subtitle)),
+            )
+    };
+
     div()
+        .id("welcome-scroll")
         .flex()
         .flex_col()
         .flex_1()
         .items_center()
-        .justify_center()
         .p(px(32.0))
+        .overflow_y_scroll()
         .child(
             div()
-                .w(px(560.0))
+                .w_full()
+                .max_w(px(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(20.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(26.0))
-                                .text_color(rgba(t.fg))
-                                .child("Morsel"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .text_color(rgba(t.fg_muted))
-                                .child("A code editor that respects your palate — native GPUI edition."),
-                        ),
-                )
+                .gap(px(24.0))
                 .child(
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .id("welcome-open-folder")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .px(px(14.0))
-                                .py(px(8.0))
-                                .rounded(px(CONTROL_RADIUS))
-                                .bg(rgba(t.accent))
-                                .text_color(rgba(t.fg_inverse))
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| on_open_folder(this, cx)))
-                                .child(icon("folder-open", 15.0, rgba(t.fg_inverse).into()))
-                                .child("Open Folder"),
-                        )
-                        .child(
-                            div()
-                                .id("welcome-new-file")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .px(px(14.0))
-                                .py(px(8.0))
-                                .rounded(px(CONTROL_RADIUS))
-                                .bg(rgba(t.bg_island_elevated))
-                                .border_1()
-                                .border_color(rgba(t.border))
-                                .text_color(rgba(t.fg))
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(t.bg_hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| on_new_file(this, cx)))
-                                .child(icon("plus", 15.0, rgba(t.fg).into()))
-                                .child("New File"),
-                        )
-                        .child(
-                            div()
-                                .id("welcome-palette")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .px(px(14.0))
-                                .py(px(8.0))
-                                .rounded(px(CONTROL_RADIUS))
-                                .bg(rgba(t.bg_island_elevated))
-                                .border_1()
-                                .border_color(rgba(t.border))
-                                .text_color(rgba(t.fg))
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(t.bg_hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| on_open_palette(this, cx)))
-                                .child(icon("search", 15.0, rgba(t.fg).into()))
-                                .child("Command Palette"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .p(px(12.0))
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(rgba(t.bg_island_elevated))
-                        .border_1()
+                        .items_center()
+                        .justify_between()
+                        .pb(px(18.0))
+                        .border_b_1()
                         .border_color(rgba(t.border_subtle))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(t.fg_muted))
-                                .child("Recent"),
-                        )
-                        .children(if recent_folders.is_empty() && recent_files.is_empty() {
-                            vec![div()
-                                .text_size(px(12.5))
-                                .text_color(rgba(t.fg_dim))
-                                .py(px(6.0))
-                                .child("No recent folders or files yet.")
-                                .into_any_element()]
-                        } else {
-                            recent_folders.into_iter().chain(recent_files).collect()
-                        }),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .size(px(44.0))
+                                        .rounded(px(10.0))
+                                        .bg(rgba(t.bg_active))
+                                        .border_1()
+                                        .border_color(rgba(t.border_subtle))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("code", 22.0, rgba(t.accent).into())),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_baseline()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(20.0))
+                                                        .text_color(rgba(t.fg))
+                                                        .child("Morsel"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(rgba(t.bg_island_elevated))
+                                                        .border_1()
+                                                        .border_color(rgba(t.border_subtle))
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgba(t.fg_dim))
+                                                        .child("v1.224.0"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .text_color(rgba(t.fg_muted))
+                                                .child("A code editor that respects your palate"),
+                                        ),
+                                ),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(16.0))
+                        .gap(px(24.0))
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgba(t.fg_dim))
+                                        .child("START"),
+                                )
+                                .child(
+                                    action_card(
+                                        "welcome-new-file",
+                                        "plus",
+                                        "New File",
+                                        "Create an untitled buffer (Ctrl+N)",
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| on_new_file(this, cx))),
+                                )
+                                .child(
+                                    action_card(
+                                        "welcome-open-folder",
+                                        "folder-open",
+                                        "Open Folder...",
+                                        "Open a project workspace (Ctrl+O)",
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| on_open_folder(this, cx))),
+                                )
+                                .child(
+                                    action_card(
+                                        "welcome-palette",
+                                        "search",
+                                        "Command Palette",
+                                        "Run commands or switch views (Ctrl+Shift+P)",
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| on_open_palette(this, cx))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgba(t.fg_dim))
+                                        .child("RECENT"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .p(px(8.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgba(t.bg_island_elevated))
+                                        .border_1()
+                                        .border_color(rgba(t.border_subtle))
+                                        .children(
+                                            if recent_folders.is_empty() && recent_files.is_empty() {
+                                                vec![div()
+                                                    .text_size(px(12.5))
+                                                    .text_color(rgba(t.fg_dim))
+                                                    .p(px(8.0))
+                                                    .child("No recent folders or files yet.")
+                                                    .into_any_element()]
+                                            } else {
+                                                recent_folders.into_iter().chain(recent_files).collect()
+                                            },
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(14.0))
+                        .pt(px(12.0))
+                        .border_t_1()
+                        .border_color(rgba(t.border_subtle))
                         .text_size(px(12.0))
                         .text_color(rgba(t.fg_dim))
                         .child("Ctrl+P Go to File")
@@ -1293,7 +1676,9 @@ pub fn render_welcome_view<V: 'static>(
                         .child("•")
                         .child("Ctrl+B Sidebar")
                         .child("•")
-                        .child("Ctrl+J Terminal"),
+                        .child("Ctrl+J Terminal")
+                        .child("•")
+                        .child("Ctrl+Shift+I AI"),
                 ),
         )
         .into_any_element()
