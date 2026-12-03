@@ -1,33 +1,34 @@
-//! Morsel GPUI main application shell: Island chrome, TitleBar with window controls,
-//! Resizable Sidebar/Bottom/AI/Split panels, Editor, Terminal tabs, AI Assistant, StatusBar,
-//! Command Palette, Settings, and Keyboard Shortcuts.
+//! Morsel GPUI main application shell: minimal, icon-first Island chrome,
+//! working TitleBar with drag spacers, real CodeEditor integration, and dedicated Settings window.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    div, prelude::*, px, rgba, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    div, prelude::*, px, rgba, uniform_list, AnyElement, App, ClipboardItem, Context, Entity,
+    FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     SharedString, Subscription, Window, WindowControlArea,
 };
 
 use crate::actions::*;
+use crate::code_editor::CodeEditor;
 use crate::editor::{
-    active_enclosing_symbol, render_csv_view, render_diff_view, render_hex_view, render_image_view,
-    render_markdown_preview, render_text_editor, render_welcome_view, EditorTab, Eol, TabKind,
+    render_csv_view, render_diff_view, render_hex_view, render_image_view,
+    render_markdown_preview, render_welcome_view, EditorTab, TabKind,
 };
 use crate::panels::{query_ai, run_shell_command, AiMessage, AiRole, DebugState, TerminalSession};
+use crate::settings_window::open_settings_window;
 use crate::state::{
     build_tree_rows, collect_all_workspace_files, default_extensions, file_icon_badge,
-    git_branch_and_status, git_status_map, now_hms, scan_outline, scan_problems_for_file,
-    search_workspace, AppSettings, BottomTab, ExtensionEntry, LogEntry, NotificationItem,
-    PaletteMode, ProblemItem, ProblemSeverity, RecentHistory, ResizeTarget, ScmEntry, SearchHit,
-    SettingsCategory, SidebarMode, TreeRow, PICKABLE_LANGUAGES,
+    git_branch_and_status, git_status_map, global_settings, now_hms, scan_outline,
+    scan_problems_for_file, search_workspace, BottomTab, ExtensionEntry, GlobalSettings, LogEntry,
+    NotificationItem, PaletteMode, ProblemItem, ProblemSeverity, RecentHistory, ResizeTarget,
+    ScmEntry, SearchHit, SidebarMode, TreeRow,
 };
 use crate::style::{
-    icon, icon_button, island, set_theme, theme, ThemeKind, CONTROL_RADIUS, SHELL_GAP,
-    STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
+    icon, icon_button, island, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::text_input::{Changed as InputChanged, Enter as InputEnter, TextInput};
 
@@ -41,34 +42,20 @@ struct PaletteCommand {
 
 const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand { title: "Open Folder...", category: "File", shortcut: "Ctrl+O", action: |this, _w, cx| this.prompt_open_folder(cx) },
-    PaletteCommand { title: "New File", category: "File", shortcut: "Ctrl+N", action: |this, _w, cx| this.new_untitled(cx) },
+    PaletteCommand { title: "New File", category: "File", shortcut: "Ctrl+N", action: |this, w, cx| this.new_untitled(w, cx) },
     PaletteCommand { title: "Save File", category: "File", shortcut: "Ctrl+S", action: |this, _w, cx| this.save_active(cx) },
     PaletteCommand { title: "Save All", category: "File", shortcut: "", action: |this, _w, cx| this.save_all(cx) },
     PaletteCommand { title: "Close Tab", category: "View", shortcut: "Ctrl+W", action: |this, _w, cx| this.close_active_tab(cx) },
     PaletteCommand { title: "Close Other Editors", category: "View", shortcut: "", action: |this, _w, cx| this.close_other_tabs(cx) },
     PaletteCommand { title: "Close All Tabs", category: "View", shortcut: "", action: |this, _w, cx| this.close_all_tabs(cx) },
     PaletteCommand { title: "Pin / Unpin Tab", category: "View", shortcut: "", action: |this, _w, cx| this.toggle_pin_active(cx) },
-    PaletteCommand { title: "Reopen Closed Editor", category: "View", shortcut: "Ctrl+Shift+T", action: |this, _w, cx| this.reopen_closed(cx) },
+    PaletteCommand { title: "Reopen Closed Editor", category: "View", shortcut: "Ctrl+Shift+T", action: |this, w, cx| this.reopen_closed(w, cx) },
     PaletteCommand { title: "Split Editor", category: "View", shortcut: "Ctrl+\\", action: |this, _w, cx| { this.split_open = !this.split_open; cx.notify(); } },
     PaletteCommand { title: "Toggle Sidebar", category: "View", shortcut: "Ctrl+B", action: |this, _w, cx| { this.sidebar_open = !this.sidebar_open; cx.notify(); } },
     PaletteCommand { title: "Toggle Bottom Panel", category: "View", shortcut: "Ctrl+J", action: |this, _w, cx| { this.bottom_open = !this.bottom_open; cx.notify(); } },
     PaletteCommand { title: "Toggle AI Assistant", category: "View", shortcut: "Ctrl+Shift+I", action: |this, _w, cx| { this.ai_open = !this.ai_open; cx.notify(); } },
-    PaletteCommand { title: "Show Explorer", category: "View", shortcut: "Ctrl+Shift+E", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Explorer; cx.notify(); } },
-    PaletteCommand { title: "Find in Workspace", category: "Search", shortcut: "Ctrl+Shift+F", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Search; cx.notify(); } },
-    PaletteCommand { title: "Show Source Control", category: "Git", shortcut: "Ctrl+Shift+G", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Scm; this.refresh_scm(); cx.notify(); } },
-    PaletteCommand { title: "Show Debug", category: "Debug", shortcut: "Ctrl+Shift+D", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Debug; cx.notify(); } },
-    PaletteCommand { title: "Show Extensions", category: "View", shortcut: "Ctrl+Shift+X", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Extensions; cx.notify(); } },
-    PaletteCommand { title: "Show Outline", category: "View", shortcut: "", action: |this, _w, cx| { this.sidebar_open = true; this.sidebar_mode = SidebarMode::Outline; cx.notify(); } },
-    PaletteCommand { title: "Toggle Terminal", category: "Terminal", shortcut: "Ctrl+`", action: |this, _w, cx| { this.bottom_open = true; this.bottom_tab = BottomTab::Terminal; cx.notify(); } },
-    PaletteCommand { title: "Run Active File in Terminal", category: "Terminal", shortcut: "F5", action: |this, _w, cx| this.run_active_file(cx) },
-    PaletteCommand { title: "Show Problems", category: "View", shortcut: "", action: |this, _w, cx| { this.bottom_open = true; this.bottom_tab = BottomTab::Problems; cx.notify(); } },
-    PaletteCommand { title: "Show Logs", category: "View", shortcut: "", action: |this, _w, cx| { this.bottom_open = true; this.bottom_tab = BottomTab::Logs; cx.notify(); } },
-    PaletteCommand { title: "Cycle Theme (Dark / Light / Gruvbox / Catppuccin)", category: "Preferences", shortcut: "", action: |this, _w, cx| this.cycle_theme(cx) },
-    PaletteCommand { title: "Open Settings", category: "Preferences", shortcut: "Ctrl+,", action: |this, _w, cx| { this.settings_open = true; cx.notify(); } },
+    PaletteCommand { title: "Open Settings", category: "Preferences", shortcut: "Ctrl+,", action: |_this, _w, cx| open_settings_window(cx) },
     PaletteCommand { title: "Keyboard Shortcuts", category: "Preferences", shortcut: "Ctrl+K Ctrl+S", action: |this, _w, cx| { this.shortcuts_open = true; cx.notify(); } },
-    PaletteCommand { title: "Toggle Word Wrap", category: "Editor", shortcut: "Alt+Z", action: |this, _w, cx| { this.settings.word_wrap = !this.settings.word_wrap; this.settings.save(); cx.notify(); } },
-    PaletteCommand { title: "Toggle Minimap", category: "Editor", shortcut: "", action: |this, _w, cx| { this.settings.minimap = !this.settings.minimap; this.settings.save(); cx.notify(); } },
-    PaletteCommand { title: "Toggle Relative Line Numbers", category: "Editor", shortcut: "", action: |this, _w, cx| { this.settings.relative_line_numbers = !this.settings.relative_line_numbers; this.settings.save(); cx.notify(); } },
     PaletteCommand { title: "Format Document", category: "Editor", shortcut: "", action: |this, _w, cx| this.format_active(cx) },
     PaletteCommand { title: "Toggle Line Comment", category: "Editor", shortcut: "Ctrl+/", action: |this, _w, cx| this.toggle_comment_active(cx) },
     PaletteCommand { title: "Reopen with Hex Editor", category: "View", shortcut: "", action: |this, _w, cx| this.reopen_active_as(TabKind::Hex, cx) },
@@ -78,7 +65,6 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
 
 pub struct MorselApp {
     focus_handle: FocusHandle,
-    pub settings: AppSettings,
     pub history: RecentHistory,
 
     // Layout & Resizing
@@ -150,10 +136,7 @@ pub struct MorselApp {
     // Modals & Popovers
     pub palette_mode: Option<PaletteMode>,
     pub palette_input: Entity<TextInput>,
-    pub settings_open: bool,
-    pub settings_tab: SettingsCategory,
     pub shortcuts_open: bool,
-    pub ai_key_input: Entity<TextInput>,
     pub notifications_open: bool,
     pub notifications: Vec<NotificationItem>,
 
@@ -168,28 +151,26 @@ impl Focusable for MorselApp {
 
 impl MorselApp {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = AppSettings::load();
-        set_theme(settings.theme);
         let history = RecentHistory::load();
 
-        let explorer_filter_input = cx.new(|cx| TextInput::new("Filter", cx));
+        let explorer_filter_input = cx.new(|cx| TextInput::new("Filter...", cx));
         let new_entry_input = cx.new(|cx| TextInput::new("Name...", cx));
         let rename_input = cx.new(|cx| TextInput::new("New name...", cx));
-        let find_input = cx.new(|cx| TextInput::new("Find in file...", cx));
-        let replace_input = cx.new(|cx| TextInput::new("Replace with...", cx));
-        let search_input = cx.new(|cx| TextInput::new("Search workspace...", cx));
+        let find_input = cx.new(|cx| TextInput::new("Find...", cx));
+        let replace_input = cx.new(|cx| TextInput::new("Replace...", cx));
+        let search_input = cx.new(|cx| TextInput::new("Search...", cx));
         let search_replace_input = cx.new(|cx| TextInput::new("Replace...", cx));
-        let scm_commit_input = cx.new(|cx| TextInput::new("Commit message...", cx));
-        let terminal_input = cx.new(|cx| TextInput::new("Run command (or # prompt for AI)...", cx));
-        let ai_input = cx.new(|cx| TextInput::new("Ask Morsel AI...", cx));
-        let palette_input = cx.new(|cx| TextInput::new("Type a command or file name...", cx));
-        let ai_key_input = cx.new(|cx| {
-            let mut ti = TextInput::new("sk-...", cx).masked();
-            ti.set_text(&settings.ai_api_key, false, cx);
-            ti
-        });
+        let scm_commit_input = cx.new(|cx| TextInput::new("Message...", cx));
+        let terminal_input = cx.new(|cx| TextInput::new("Command or # prompt...", cx));
+        let ai_input = cx.new(|cx| TextInput::new("Ask AI...", cx));
+        let palette_input = cx.new(|cx| TextInput::new("Type to search...", cx));
 
         let mut subs = Vec::new();
+        let store = cx.global::<GlobalSettings>().0.clone();
+        subs.push(cx.observe(&store, |this, _, cx| {
+            this.rebuild_tree_with_cx(cx);
+            cx.notify();
+        }));
         subs.push(cx.subscribe(&explorer_filter_input, |this, _, _: &InputChanged, cx| {
             this.rebuild_tree_with_cx(cx);
             cx.notify();
@@ -200,12 +181,20 @@ impl MorselApp {
         subs.push(cx.subscribe(&rename_input, |this, _, _: &InputEnter, cx| {
             this.confirm_rename(cx);
         }));
+        subs.push(cx.subscribe(&find_input, |this, _, _: &InputChanged, cx| {
+            let q = this.find_input.read(cx).text().to_string();
+            if let Some(ed) = this.active_code_editor() {
+                ed.update(cx, |e, cx| {
+                    e.find_query = q;
+                    cx.notify();
+                });
+            }
+        }));
         subs.push(cx.subscribe(&find_input, |this, _, _: &InputEnter, cx| {
             let q = this.find_input.read(cx).text().to_string();
-            if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                tab.jump_next_match(&q);
+            if let Some(ed) = this.active_code_editor() {
+                ed.update(cx, |e, cx| e.jump_next_match(&q, cx));
             }
-            cx.notify();
         }));
         subs.push(cx.subscribe(&search_input, |this, _, _: &InputEnter, cx| {
             this.run_workspace_search(cx);
@@ -219,26 +208,21 @@ impl MorselApp {
         subs.push(cx.subscribe(&palette_input, |this, _, _: &InputEnter, cx| {
             this.confirm_palette_first(cx);
         }));
-        subs.push(cx.subscribe(&ai_key_input, |this, input, _: &InputChanged, cx| {
-            this.settings.ai_api_key = input.read(cx).text().to_string();
-            this.settings.save();
-        }));
 
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let term = TerminalSession::new(1, "powershell", cwd);
 
         let mut app = Self {
             focus_handle: cx.focus_handle(),
-            settings,
             history,
             sidebar_open: true,
-            sidebar_width: 280.0,
+            sidebar_width: 260.0,
             sidebar_mode: SidebarMode::Explorer,
             bottom_open: false,
-            bottom_height: 220.0,
+            bottom_height: 210.0,
             bottom_tab: BottomTab::Terminal,
             ai_open: false,
-            ai_width: 360.0,
+            ai_width: 340.0,
             split_open: false,
             split_ratio: 0.5,
             resizing: None,
@@ -277,11 +261,11 @@ impl MorselApp {
             logs: vec![LogEntry {
                 timestamp: now_hms(),
                 source: "app".into(),
-                message: "Morsel GPUI started.".into(),
+                message: "Morsel started.".into(),
             }],
             ai_messages: vec![AiMessage {
                 role: AiRole::Assistant,
-                content: "Ready. Ask about your workspace or attach the active buffer.".into(),
+                content: "Ready.".into(),
                 attachment: None,
             }],
             ai_attach_active: true,
@@ -291,16 +275,13 @@ impl MorselApp {
             extensions: default_extensions(),
             palette_mode: None,
             palette_input,
-            settings_open: false,
-            settings_tab: SettingsCategory::Appearance,
             shortcuts_open: false,
-            ai_key_input,
             notifications_open: false,
             notifications: vec![NotificationItem {
                 id: 1,
-                title: "Welcome to Morsel".into(),
-                detail: "Island chrome and native GPUI rendering active.".into(),
-                unread: true,
+                title: "Morsel".into(),
+                detail: "Ready.".into(),
+                unread: false,
             }],
             _subs: subs,
         };
@@ -310,7 +291,7 @@ impl MorselApp {
             if p.is_dir() {
                 app.open_folder_at(p, cx);
             } else if p.is_file() {
-                app.open_file_at(&p, None, None, cx);
+                app.open_file_at(&p, None, None, None, cx);
             }
         }
         app
@@ -320,6 +301,12 @@ impl MorselApp {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    fn active_code_editor(&self) -> Option<Entity<CodeEditor>> {
+        self.tabs
+            .get(self.active_tab)
+            .and_then(|t| t.code_editor.clone())
     }
 
     fn push_log(&mut self, source: &str, message: impl Into<String>) {
@@ -367,9 +354,7 @@ impl MorselApp {
         if !path.is_dir() {
             return;
         }
-        if !self.roots.contains(&path) {
-            self.roots = vec![path.clone()];
-        }
+        self.roots = vec![path.clone()];
         self.expanded_dirs.insert(path.clone());
         self.selected_tree_path = Some(path.clone());
         self.history.push_folder(&path);
@@ -378,18 +363,14 @@ impl MorselApp {
         if let Some(t) = self.terminals.get_mut(self.active_terminal) {
             t.cwd = path.clone();
         }
-        self.push_log("workspace", format!("Opened folder {}", path.display()));
+        self.push_log("workspace", format!("Opened {}", path.display()));
         cx.notify();
     }
 
     fn rebuild_tree_with_cx(&mut self, cx: &App) {
         let filter = self.explorer_filter_input.read(cx).text().to_string();
-        self.tree_rows = build_tree_rows(
-            &self.roots,
-            &self.expanded_dirs,
-            &filter,
-            self.settings.hide_dotfiles,
-        );
+        let hide = global_settings(cx).hide_dotfiles;
+        self.tree_rows = build_tree_rows(&self.roots, &self.expanded_dirs, &filter, hide);
     }
 
     pub fn refresh_scm(&mut self) {
@@ -409,11 +390,14 @@ impl MorselApp {
         }
     }
 
-    pub fn new_untitled(&mut self, cx: &mut Context<Self>) {
+    pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.alloc_id();
-        let tab = EditorTab::untitled(id, self.tabs.len() + 1);
+        let mut tab = EditorTab::untitled(id, self.tabs.len() + 1);
+        let ed = tab.ensure_code_editor(cx);
+        let fh = ed.read(cx).focus_handle.clone();
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        window.focus(&fh, cx);
         cx.notify();
     }
 
@@ -422,6 +406,7 @@ impl MorselApp {
         path: &Path,
         line: Option<usize>,
         col: Option<usize>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         if let Some(idx) = self
@@ -430,8 +415,13 @@ impl MorselApp {
             .position(|t| t.path.as_deref() == Some(path))
         {
             self.active_tab = idx;
+            let ed = self.tabs[idx].ensure_code_editor(cx);
             if let Some(l) = line {
-                self.tabs[idx].jump_to(l, col.unwrap_or(1));
+                ed.update(cx, |e, cx| e.jump_to(l, col.unwrap_or(1), cx));
+            }
+            if let Some(w) = window {
+                let fh = ed.read(cx).focus_handle.clone();
+                w.focus(&fh, cx);
             }
             cx.notify();
             return;
@@ -440,44 +430,57 @@ impl MorselApp {
         let id = self.alloc_id();
         match EditorTab::from_file(id, path) {
             Ok(mut tab) => {
-                if let Some(l) = line {
-                    tab.jump_to(l, col.unwrap_or(1));
+                if tab.kind == TabKind::Text {
+                    let ed = tab.ensure_code_editor(cx);
+                    if let Some(l) = line {
+                        ed.update(cx, |e, cx| e.jump_to(l, col.unwrap_or(1), cx));
+                    }
+                    if let Some(w) = window {
+                        let fh = ed.read(cx).focus_handle.clone();
+                        w.focus(&fh, cx);
+                    }
                 }
                 self.history.push_file(path);
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
-                self.recompute_problems();
+                self.recompute_problems(cx);
                 self.push_log("editor", format!("Opened {}", path.display()));
             }
             Err(err) => {
-                self.push_log("editor", format!("Failed to open {}: {err}", path.display()));
+                self.push_log("editor", format!("Open failed: {err}"));
                 self.push_notification("Open failed", err);
             }
         }
         cx.notify();
     }
 
-    fn recompute_problems(&mut self) {
+    fn recompute_problems(&mut self, cx: &App) {
         let mut all = Vec::new();
         for tab in &self.tabs {
             if let Some(p) = &tab.path {
-                all.extend(scan_problems_for_file(p, &tab.lines));
+                let lines = tab
+                    .code_editor
+                    .as_ref()
+                    .map(|ed| &ed.read(cx).lines)
+                    .unwrap_or(&tab.lines);
+                all.extend(scan_problems_for_file(p, lines));
             }
         }
         self.problems = all;
     }
 
     pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            match tab.save() {
-                Ok(()) => {
-                    let name = tab.title.clone();
-                    self.push_log("fs", format!("Saved {name}"));
-                    self.recompute_problems();
-                    self.refresh_scm();
-                }
-                Err(err) => {
-                    self.push_log("fs", format!("Save error: {err}"));
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let title = tab.title.clone();
+            if let Some(ed) = &tab.code_editor {
+                let res = ed.update(cx, |e, _| e.save());
+                match res {
+                    Ok(()) => {
+                        self.push_log("fs", format!("Saved {title}"));
+                        self.recompute_problems(cx);
+                        self.refresh_scm();
+                    }
+                    Err(e) => self.push_log("fs", format!("Save error: {e}")),
                 }
             }
         }
@@ -485,12 +488,15 @@ impl MorselApp {
     }
 
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
-        for tab in &mut self.tabs {
-            if tab.dirty && tab.path.is_some() {
-                let _ = tab.save();
+        for tab in &self.tabs {
+            if let Some(ed) = &tab.code_editor {
+                let dirty = ed.read(cx).dirty && ed.read(cx).path.is_some();
+                if dirty {
+                    let _ = ed.update(cx, |e, _| e.save());
+                }
             }
         }
-        self.recompute_problems();
+        self.recompute_problems(cx);
         self.refresh_scm();
         cx.notify();
     }
@@ -512,7 +518,7 @@ impl MorselApp {
             self.active_tab = self.active_tab.min(self.tabs.len() - 1);
             self.secondary_tab = self.secondary_tab.min(self.tabs.len() - 1);
         }
-        self.recompute_problems();
+        self.recompute_problems(cx);
         cx.notify();
     }
 
@@ -529,7 +535,7 @@ impl MorselApp {
                 .position(|t| t.id == active.id)
                 .unwrap_or(0);
             self.secondary_tab = 0;
-            self.recompute_problems();
+            self.recompute_problems(cx);
             cx.notify();
         }
     }
@@ -540,7 +546,7 @@ impl MorselApp {
         self.tabs.push(EditorTab::welcome(id));
         self.active_tab = 0;
         self.secondary_tab = 0;
-        self.recompute_problems();
+        self.recompute_problems(cx);
         cx.notify();
     }
 
@@ -551,9 +557,9 @@ impl MorselApp {
         cx.notify();
     }
 
-    pub fn reopen_closed(&mut self, cx: &mut Context<Self>) {
+    pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.closed_paths.pop() {
-            self.open_file_at(&path, None, None, cx);
+            self.open_file_at(&path, None, None, Some(window), cx);
         }
     }
 
@@ -571,6 +577,9 @@ impl MorselApp {
             if tab.kind == TabKind::MarkdownPreview {
                 tab.kind = TabKind::Text;
             } else if tab.language == "markdown" {
+                if let Some(ed) = &tab.code_editor {
+                    tab.lines = ed.read(cx).lines.clone();
+                }
                 tab.kind = TabKind::MarkdownPreview;
             }
         }
@@ -578,17 +587,15 @@ impl MorselApp {
     }
 
     pub fn format_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.format_document();
+        if let Some(ed) = self.active_code_editor() {
+            ed.update(cx, |e, cx| e.format_document(cx));
         }
-        cx.notify();
     }
 
     pub fn toggle_comment_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.toggle_comment();
+        if let Some(ed) = self.active_code_editor() {
+            ed.update(cx, |e, cx| e.toggle_comment(cx));
         }
-        cx.notify();
     }
 
     pub fn run_active_file(&mut self, cx: &mut Context<Self>) {
@@ -609,18 +616,6 @@ impl MorselApp {
         self.bottom_open = true;
         self.bottom_tab = BottomTab::Terminal;
         self.execute_in_active_terminal(cmd, cx);
-    }
-
-    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        let next = self.settings.theme.next();
-        self.set_theme_kind(next, cx);
-    }
-
-    pub fn set_theme_kind(&mut self, kind: ThemeKind, cx: &mut Context<Self>) {
-        self.settings.theme = kind;
-        set_theme(kind);
-        self.settings.save();
-        cx.notify();
     }
 
     fn selected_base_dir(&self) -> Option<PathBuf> {
@@ -660,7 +655,7 @@ impl MorselApp {
                     self.expanded_dirs.insert(base);
                     self.rebuild_tree_with_cx(cx);
                     if !is_dir {
-                        self.open_file_at(&target, None, None, cx);
+                        self.open_file_at(&target, None, None, None, cx);
                     }
                 }
                 Err(e) => self.push_log("fs", format!("Create failed: {e}")),
@@ -688,6 +683,10 @@ impl MorselApp {
                     if tab.path.as_ref() == Some(&old_path) {
                         tab.path = Some(new_path.clone());
                         tab.title = new_name.clone();
+                        if let Some(ed) = &tab.code_editor {
+                            let np = new_path.clone();
+                            ed.update(cx, |e, _| e.path = Some(np));
+                        }
                     }
                 }
                 self.rebuild_tree_with_cx(cx);
@@ -714,12 +713,13 @@ impl MorselApp {
 
     fn run_workspace_search(&mut self, cx: &mut Context<Self>) {
         let q = self.search_input.read(cx).text().to_string();
+        let hide = global_settings(cx).hide_dotfiles;
         self.search_hits = search_workspace(
             &self.roots,
             &q,
             self.search_match_case,
             self.search_regex,
-            self.settings.hide_dotfiles,
+            hide,
         );
         cx.notify();
     }
@@ -736,8 +736,7 @@ impl MorselApp {
         }
         for path in files_touched {
             if let Ok(content) = fs::read_to_string(&path) {
-                let updated = content.replace(&find, &replace);
-                let _ = fs::write(&path, updated);
+                let _ = fs::write(&path, content.replace(&find, &replace));
             }
         }
         self.run_workspace_search(cx);
@@ -787,12 +786,12 @@ impl MorselApp {
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stdout);
                 if text.trim().is_empty() {
-                    vec!["(No diff — file may be untracked)".into()]
+                    vec!["(No diff)".into()]
                 } else {
                     text.lines().map(|l| l.to_string()).collect()
                 }
             }
-            Err(e) => vec![format!("Failed to run git diff: {e}")],
+            Err(e) => vec![format!("git diff error: {e}")],
         };
         let id = self.alloc_id();
         self.tabs
@@ -809,8 +808,7 @@ impl MorselApp {
         }
         if let Some(prompt) = cmd.trim().strip_prefix('#') {
             self.ai_open = true;
-            let p = prompt.trim().to_string();
-            self.run_ai_with_prompt(p, cx);
+            self.run_ai_with_prompt(prompt.trim().to_string(), cx);
             return;
         }
         self.execute_in_active_terminal(cmd, cx);
@@ -863,8 +861,8 @@ impl MorselApp {
     fn run_ai_with_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         let (attachment_name, attachment_body) = if self.ai_attach_active {
             if let Some(tab) = self.tabs.get(self.active_tab) {
-                if tab.kind == TabKind::Text {
-                    (Some(tab.title.clone()), Some(tab.text_value()))
+                if let Some(ed) = &tab.code_editor {
+                    (Some(tab.title.clone()), Some(ed.read(cx).text_value()))
                 } else {
                     (None, None)
                 }
@@ -882,7 +880,7 @@ impl MorselApp {
         });
         self.ai_busy = true;
 
-        let settings = self.settings.clone();
+        let settings = global_settings(cx);
         let history = self.ai_messages.clone();
         cx.spawn(async move |this, cx| {
             let reply = query_ai(&settings, &history, &prompt, attachment_body.as_deref());
@@ -931,20 +929,21 @@ impl MorselApp {
         match mode {
             PaletteMode::GoToLine => {
                 if let Ok(line) = q.parse::<usize>() {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.jump_to(line, 1);
+                    if let Some(ed) = self.active_code_editor() {
+                        ed.update(cx, |e, cx| e.jump_to(line, 1, cx));
                     }
                 }
                 self.palette_mode = None;
             }
             PaletteMode::GoToFile => {
-                let files = collect_all_workspace_files(&self.roots, self.settings.hide_dotfiles);
+                let hide = global_settings(cx).hide_dotfiles;
+                let files = collect_all_workspace_files(&self.roots, hide);
                 let q_low = q.to_lowercase();
                 if let Some(found) = files
                     .into_iter()
                     .find(|p| p.to_string_lossy().to_lowercase().contains(&q_low))
                 {
-                    self.open_file_at(&found, None, None, cx);
+                    self.open_file_at(&found, None, None, None, cx);
                 }
                 self.palette_mode = None;
             }
@@ -968,13 +967,13 @@ impl MorselApp {
         let my: f32 = event.position.y.into();
         match target {
             ResizeTarget::Sidebar => {
-                self.sidebar_width = (start_val + (mx - start_pos)).clamp(190.0, 520.0);
+                self.sidebar_width = (start_val + (mx - start_pos)).clamp(190.0, 500.0);
             }
             ResizeTarget::AiPanel => {
-                self.ai_width = (start_val - (mx - start_pos)).clamp(240.0, 560.0);
+                self.ai_width = (start_val - (mx - start_pos)).clamp(240.0, 520.0);
             }
             ResizeTarget::BottomPanel => {
-                self.bottom_height = (start_val - (my - start_pos)).clamp(120.0, 480.0);
+                self.bottom_height = (start_val - (my - start_pos)).clamp(120.0, 460.0);
             }
             ResizeTarget::SplitRatio => {
                 let win_w: f32 = window.bounds().size.width.into();
@@ -983,102 +982,6 @@ impl MorselApp {
             }
         }
         cx.notify();
-    }
-
-    fn on_editor_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.palette_mode.is_some() || self.settings_open || self.shortcuts_open {
-            return;
-        }
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
-            return;
-        };
-        if tab.kind != TabKind::Text {
-            return;
-        }
-        let ks = &event.keystroke;
-        if ks.modifiers.alt {
-            return;
-        }
-        let shift = ks.modifiers.shift;
-        let ctrl = ks.modifiers.control || ks.modifiers.platform;
-
-        if ctrl {
-            match ks.key.as_str() {
-                "left" => {
-                    tab.word_left(shift);
-                    cx.notify();
-                }
-                "right" => {
-                    tab.word_right(shift);
-                    cx.notify();
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        match ks.key.as_str() {
-            "backspace" => {
-                tab.backspace();
-                cx.notify();
-            }
-            "delete" => {
-                tab.delete();
-                cx.notify();
-            }
-            "enter" => {
-                tab.newline();
-                cx.notify();
-            }
-            "tab" => {
-                let spaces = " ".repeat(self.settings.tab_size);
-                tab.insert_str(&spaces);
-                cx.notify();
-            }
-            "left" => {
-                tab.move_left(shift);
-                cx.notify();
-            }
-            "right" => {
-                tab.move_right(shift);
-                cx.notify();
-            }
-            "up" => {
-                tab.move_up(shift);
-                cx.notify();
-            }
-            "down" => {
-                tab.move_down(shift);
-                cx.notify();
-            }
-            "home" => {
-                tab.move_home(shift);
-                cx.notify();
-            }
-            "end" => {
-                tab.move_end(shift);
-                cx.notify();
-            }
-            "pageup" => {
-                tab.page_up(shift);
-                cx.notify();
-            }
-            "pagedown" => {
-                tab.page_down(shift);
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = &ks.key_char {
-                    tab.insert_str(ch);
-                    cx.notify();
-                }
-            }
-        }
     }
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1104,8 +1007,6 @@ impl MorselApp {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
                     .flex()
@@ -1182,12 +1083,18 @@ impl MorselApp {
             )
             .child(
                 div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
                     .id("tb-project-pill")
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .max_w(px(260.0))
+                    .max_w(px(240.0))
                     .px(px(12.0))
                     .py(px(5.0))
                     .rounded(px(999.0))
@@ -1198,12 +1105,18 @@ impl MorselApp {
                     .child(icon("folder", 14.0, rgba(t.fg).into()))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .text_color(rgba(t.fg))
                             .overflow_hidden()
                             .child(root_name),
                     )
                     .child(icon("plus", 13.0, rgba(t.fg_muted).into())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
             )
             .child(
                 div()
@@ -1237,12 +1150,8 @@ impl MorselApp {
                         )),
                     )
                     .child(
-                        icon_button("tb-settings", "settings", self.settings_open, 15.0).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.settings_open = !this.settings_open;
-                                cx.notify();
-                            }),
-                        ),
+                        icon_button("tb-settings", "settings", false, 15.0)
+                            .on_click(|_, _, cx| open_settings_window(cx)),
                     )
                     .child(
                         div()
@@ -1336,160 +1245,7 @@ impl MorselApp {
     fn render_explorer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         self.rebuild_tree_with_cx(cx);
-
-        let mut rows_ui = Vec::new();
-        for row in &self.tree_rows {
-            let path = row.path.clone();
-            let path_del = row.path.clone();
-            let path_ren = row.path.clone();
-            let is_dir = row.is_dir;
-            let expanded = row.expanded;
-            let active = self
-                .tabs
-                .get(self.active_tab)
-                .and_then(|t| t.path.as_ref())
-                == Some(&path);
-            let selected = self.selected_tree_path.as_ref() == Some(&path);
-            let indent = (row.depth as f32) * 14.0 + 8.0;
-            let (badge, badge_color) = file_icon_badge(&path);
-            let git_badge = self.scm_status_map.get(&path).cloned();
-            let name_for_ren = row.name.clone();
-
-            let leading: AnyElement = if is_dir {
-                icon(
-                    if expanded { "chevron-down" } else { "chevron-right" },
-                    13.0,
-                    rgba(t.fg_muted).into(),
-                )
-                .into_any_element()
-            } else {
-                div()
-                    .text_size(px(9.5))
-                    .text_color(rgba(badge_color))
-                    .w(px(16.0))
-                    .child(badge)
-                    .into_any_element()
-            };
-
-            rows_ui.push(
-                div()
-                    .id(SharedString::from(format!("tree-{}", path.display())))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .pl(px(indent))
-                    .pr(px(6.0))
-                    .py(px(3.5))
-                    .rounded(px(6.0))
-                    .bg(if active || selected {
-                        rgba(t.bg_active)
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(t.bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_tree_path = Some(path.clone());
-                        if is_dir {
-                            if this.expanded_dirs.contains(&path) {
-                                this.expanded_dirs.remove(&path);
-                            } else {
-                                this.expanded_dirs.insert(path.clone());
-                            }
-                            this.rebuild_tree_with_cx(cx);
-                            cx.notify();
-                        } else {
-                            this.open_file_at(&path, None, None, cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .flex_1()
-                            .child(leading)
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(if active {
-                                        rgba(t.fg)
-                                    } else if git_badge.is_some() {
-                                        rgba(t.warn_fg)
-                                    } else {
-                                        rgba(t.fg_muted)
-                                    })
-                                    .overflow_hidden()
-                                    .child(row.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(2.0))
-                            .children(git_badge.map(|st| {
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgba(t.warn_fg))
-                                    .px(px(3.0))
-                                    .child(st)
-                            }))
-                            .children(if selected && row.depth > 0 {
-                                Some(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "ren-{}",
-                                                    path_ren.display()
-                                                )))
-                                                .p(px(2.0))
-                                                .rounded(px(4.0))
-                                                .hover(|s| s.bg(rgba(t.bg_island_elevated)))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.rename_target = Some(path_ren.clone());
-                                                    this.rename_input.update(cx, |ti, cx| {
-                                                        ti.set_text(name_for_ren.clone(), true, cx);
-                                                    });
-                                                    this.rename_input
-                                                        .read(cx)
-                                                        .focus_handle(cx)
-                                                        .focus(window, cx);
-                                                    cx.notify();
-                                                }))
-                                                .child(icon("pencil", 11.0, rgba(t.fg_dim).into())),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "del-{}",
-                                                    path_del.display()
-                                                )))
-                                                .p(px(2.0))
-                                                .rounded(px(4.0))
-                                                .hover(|s| s.bg(rgba(t.danger_bg)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.delete_tree_entry(&path_del, cx);
-                                                }))
-                                                .child(icon("trash", 11.0, rgba(t.danger_fg).into())),
-                                        )
-                                        .into_any_element(),
-                                )
-                            } else {
-                                None
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
+        let row_count = self.tree_rows.len();
 
         let empty_msg = if self.roots.is_empty() {
             Some(
@@ -1497,28 +1253,27 @@ impl MorselApp {
                     .p(px(16.0))
                     .flex()
                     .flex_col()
+                    .items_center()
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(rgba(t.fg_muted))
-                            .child("No folder opened."),
-                    )
-                    .child(
-                        div()
                             .id("exp-open-btn")
-                            .px(px(12.0))
-                            .py(px(6.0))
+                            .px(px(14.0))
+                            .py(px(7.0))
                             .rounded(px(999.0))
                             .bg(rgba(t.bg_island_elevated))
                             .border_1()
                             .border_color(rgba(t.border_subtle))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_color(rgba(t.fg))
                             .text_size(px(12.5))
-                            .text_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(t.bg_hover)))
                             .on_click(cx.listener(|this, _, _, cx| this.prompt_open_folder(cx)))
+                            .child(icon("folder-open", 14.0, rgba(t.accent).into()))
                             .child("Open Folder"),
                     )
                     .into_any_element(),
@@ -1534,13 +1289,13 @@ impl MorselApp {
             .min_h_0()
             .child(
                 div()
-                    .px(px(10.0))
-                    .pt(px(10.0))
+                    .px(px(8.0))
+                    .pt(px(8.0))
                     .pb(px(6.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex_1()
@@ -1556,169 +1311,285 @@ impl MorselApp {
                             .child(div().flex_1().child(self.explorer_filter_input.clone())),
                     )
                     .child(
-                        icon_button("exp-dotfiles", "eye-off", self.settings.hide_dotfiles, 14.0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.hide_dotfiles = !this.settings.hide_dotfiles;
-                                this.settings.save();
-                                this.rebuild_tree_with_cx(cx);
+                        icon_button("exp-new-file", "plus", false, 14.0).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.new_entry_prompt = Some(false);
+                                this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
                                 cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.fg_muted))
-                            .child("EXPLORER"),
+                            },
+                        )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(2.0))
-                            .child(
-                                icon_button("exp-new-file", "plus", false, 13.0).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.new_entry_prompt = Some(false);
-                                        this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                icon_button("exp-new-dir", "folder", false, 13.0).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.new_entry_prompt = Some(true);
-                                        this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                icon_button("exp-refresh", "refresh", false, 13.0).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.rebuild_tree_with_cx(cx);
-                                        this.refresh_scm();
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                icon_button("exp-collapse", "minus", false, 13.0).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.expanded_dirs.clear();
-                                        if let Some(r) = this.roots.first().cloned() {
-                                            this.expanded_dirs.insert(r);
-                                        }
-                                        this.rebuild_tree_with_cx(cx);
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
+                        icon_button("exp-new-dir", "folder", false, 14.0).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.new_entry_prompt = Some(true);
+                                this.new_entry_input.read(cx).focus_handle(cx).focus(window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("exp-refresh", "refresh", false, 14.0).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.rebuild_tree_with_cx(cx);
+                                this.refresh_scm();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("exp-collapse", "minus", false, 14.0).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.expanded_dirs.clear();
+                                if let Some(r) = this.roots.first().cloned() {
+                                    this.expanded_dirs.insert(r);
+                                }
+                                this.rebuild_tree_with_cx(cx);
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .children(self.new_entry_prompt.map(|is_dir| {
                 div()
                     .mx(px(8.0))
-                    .my(px(4.0))
+                    .mb(px(4.0))
                     .px(px(8.0))
-                    .py(px(4.0))
+                    .py(px(5.0))
                     .rounded(px(CONTROL_RADIUS))
                     .bg(rgba(t.bg_input))
                     .border_1()
                     .border_color(rgba(t.accent))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.accent))
-                            .child(if is_dir { "New Folder (Enter):" } else { "New File (Enter):" }),
-                    )
-                    .child(self.new_entry_input.clone())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(
+                        if is_dir { "folder" } else { "code" },
+                        13.0,
+                        rgba(t.accent).into(),
+                    ))
+                    .child(div().flex_1().child(self.new_entry_input.clone()))
                     .into_any_element()
             }))
             .children(self.rename_target.as_ref().map(|_| {
                 div()
                     .mx(px(8.0))
-                    .my(px(4.0))
+                    .mb(px(4.0))
                     .px(px(8.0))
-                    .py(px(4.0))
+                    .py(px(5.0))
                     .rounded(px(CONTROL_RADIUS))
                     .bg(rgba(t.bg_input))
                     .border_1()
                     .border_color(rgba(t.accent))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.accent))
-                            .child("Rename (Enter):"),
-                    )
-                    .child(self.rename_input.clone())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon("pencil", 13.0, rgba(t.accent).into()))
+                    .child(div().flex_1().child(self.rename_input.clone()))
                     .into_any_element()
             }))
+            .children(empty_msg)
             .child(
-                div()
-                    .id("explorer-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .px(px(4.0))
-                    .py(px(4.0))
-                    .overflow_y_scroll()
-                    .children(empty_msg)
-                    .children(rows_ui),
+                div().flex_1().min_h_0().px(px(4.0)).child(
+                    uniform_list(
+                        "explorer-tree",
+                        row_count,
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                            let t = theme();
+                            let start = range.start;
+                            range
+                                .filter_map(|idx| this.tree_rows.get(idx).cloned())
+                                .enumerate()
+                                .map(|(offset, row)| {
+                                    let idx = start + offset;
+                                    let path = row.path.clone();
+                                    let path_del = row.path.clone();
+                                    let path_ren = row.path.clone();
+                                    let is_dir = row.is_dir;
+                                    let expanded = row.expanded;
+                                    let active = this
+                                        .tabs
+                                        .get(this.active_tab)
+                                        .and_then(|tb| tb.path.as_ref())
+                                        == Some(&path);
+                                    let selected = this.selected_tree_path.as_ref() == Some(&path);
+                                    let indent = (row.depth as f32) * 14.0 + 6.0;
+                                    let (badge, badge_color) = file_icon_badge(&path);
+                                    let git_badge = this.scm_status_map.get(&path).cloned();
+                                    let name_for_ren = row.name.clone();
+
+                                    let leading: AnyElement = if is_dir {
+                                        icon(
+                                            if expanded {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-right"
+                                            },
+                                            13.0,
+                                            rgba(t.fg_muted).into(),
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        div()
+                                            .text_size(px(9.5))
+                                            .text_color(rgba(badge_color))
+                                            .w(px(16.0))
+                                            .child(badge)
+                                            .into_any_element()
+                                    };
+
+                                    div()
+                                        .id(idx)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .h(px(26.0))
+                                        .pl(px(indent))
+                                        .pr(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(if active || selected {
+                                            rgba(t.bg_active)
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgba(t.bg_hover)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.selected_tree_path = Some(path.clone());
+                                            if is_dir {
+                                                if this.expanded_dirs.contains(&path) {
+                                                    this.expanded_dirs.remove(&path);
+                                                } else {
+                                                    this.expanded_dirs.insert(path.clone());
+                                                }
+                                                this.rebuild_tree_with_cx(cx);
+                                                cx.notify();
+                                            } else {
+                                                this.open_file_at(&path, None, None, Some(window), cx);
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(leading)
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .text_color(if active {
+                                                            rgba(t.fg)
+                                                        } else if git_badge.is_some() {
+                                                            rgba(t.warn_fg)
+                                                        } else {
+                                                            rgba(t.fg_muted)
+                                                        })
+                                                        .overflow_hidden()
+                                                        .child(row.name),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(2.0))
+                                                .children(git_badge.map(|st| {
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(rgba(t.warn_fg))
+                                                        .px(px(3.0))
+                                                        .child(st)
+                                                }))
+                                                .children(if selected && row.depth > 0 {
+                                                    Some(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap(px(2.0))
+                                                            .child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "ren-{idx}"
+                                                                    )))
+                                                                    .p(px(2.0))
+                                                                    .rounded(px(4.0))
+                                                                    .hover(|s| {
+                                                                        s.bg(rgba(t.bg_island_elevated))
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.rename_target =
+                                                                                Some(path_ren.clone());
+                                                                            this.rename_input.update(
+                                                                                cx,
+                                                                                |ti, cx| {
+                                                                                    ti.set_text(
+                                                                                        name_for_ren.clone(),
+                                                                                        true,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            this.rename_input
+                                                                                .read(cx)
+                                                                                .focus_handle(cx)
+                                                                                .focus(window, cx);
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(icon(
+                                                                        "pencil",
+                                                                        11.0,
+                                                                        rgba(t.fg_dim).into(),
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "del-{idx}"
+                                                                    )))
+                                                                    .p(px(2.0))
+                                                                    .rounded(px(4.0))
+                                                                    .hover(|s| s.bg(rgba(t.danger_bg)))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.delete_tree_entry(
+                                                                                &path_del, cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(icon(
+                                                                        "trash",
+                                                                        11.0,
+                                                                        rgba(t.danger_fg).into(),
+                                                                    )),
+                                                            )
+                                                            .into_any_element(),
+                                                    )
+                                                } else {
+                                                    None
+                                                }),
+                                        )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .h_full(),
+                ),
             )
             .into_any_element()
     }
 
     fn render_search_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let hits: Vec<AnyElement> = self
-            .search_hits
-            .iter()
-            .enumerate()
-            .map(|(idx, hit)| {
-                let path = hit.path.clone();
-                let line = hit.line;
-                let col = hit.column;
-                div()
-                    .id(SharedString::from(format!("shit-{idx}")))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(t.bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_file_at(&path, Some(line), Some(col), cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgba(t.accent))
-                            .child(format!("{}:{}:{}", hit.rel_path, hit.line, hit.column)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg_muted))
-                            .overflow_hidden()
-                            .child(hit.preview.clone()),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+        let hit_count = self.search_hits.len();
 
         div()
             .flex()
@@ -1727,257 +1598,133 @@ impl MorselApp {
             .min_h_0()
             .child(
                 div()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .text_size(px(11.0))
-                    .text_color(rgba(t.fg_muted))
-                    .child("SEARCH"),
-            )
-            .child(
-                div()
                     .p(px(8.0))
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgba(t.bg_input))
-                            .border_1()
-                            .border_color(rgba(t.border_subtle))
-                            .child(self.search_input.clone()),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgba(t.bg_input))
-                            .border_1()
-                            .border_color(rgba(t.border_subtle))
-                            .child(self.search_replace_input.clone()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(rgba(t.bg_input))
+                                    .child(self.search_input.clone()),
+                            )
+                            .child(
+                                icon_button("srch-case", "list-filter", self.search_match_case, 13.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search_match_case = !this.search_match_case;
+                                        this.run_workspace_search(cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("srch-regex", "zap", self.search_regex, 13.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search_regex = !this.search_regex;
+                                        this.run_workspace_search(cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("srch-go", "search", false, 13.0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_workspace_search(cx))),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
-                                    .id("srch-case")
-                                    .px(px(7.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(if self.search_match_case {
-                                        rgba(t.accent_soft)
-                                    } else {
-                                        rgba(t.bg_input)
-                                    })
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.search_match_case = !this.search_match_case;
-                                        this.run_workspace_search(cx);
-                                    }))
-                                    .child("Aa"),
+                                    .flex_1()
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(rgba(t.bg_input))
+                                    .child(self.search_replace_input.clone()),
                             )
                             .child(
-                                div()
-                                    .id("srch-regex")
-                                    .px(px(7.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(if self.search_regex {
-                                        rgba(t.accent_soft)
-                                    } else {
-                                        rgba(t.bg_input)
-                                    })
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.search_regex = !this.search_regex;
-                                        this.run_workspace_search(cx);
-                                    }))
-                                    .child(".*"),
-                            )
-                            .child(
-                                div()
-                                    .id("srch-go")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(rgba(t.accent))
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg_inverse))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_workspace_search(cx);
-                                    }))
-                                    .child("Find"),
-                            )
-                            .child(
-                                div()
-                                    .id("srch-rep")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(rgba(t.bg_island_elevated))
-                                    .border_1()
-                                    .border_color(rgba(t.border))
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_workspace_replace(cx);
-                                    }))
-                                    .child("Replace"),
+                                icon_button("srch-rep", "check", false, 13.0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_workspace_replace(cx))),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgba(t.fg_dim))
-                            .child(format!("{} results", self.search_hits.len())),
                     ),
             )
             .child(
-                div()
-                    .id("search-hits-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .px(px(4.0))
-                    .overflow_y_scroll()
-                    .children(hits),
+                div().flex_1().min_h_0().px(px(4.0)).child(
+                    uniform_list(
+                        "search-hits",
+                        hit_count,
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                            let t = theme();
+                            let start = range.start;
+                            range
+                                .filter_map(|idx| this.search_hits.get(idx).cloned())
+                                .enumerate()
+                                .map(|(offset, hit)| {
+                                    let idx = start + offset;
+                                    let path = hit.path.clone();
+                                    let line = hit.line;
+                                    let col = hit.column;
+                                    div()
+                                        .id(idx)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .h(px(40.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgba(t.bg_hover)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_file_at(
+                                                &path,
+                                                Some(line),
+                                                Some(col),
+                                                Some(window),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgba(t.accent))
+                                                .child(format!("{}:{}", hit.rel_path, hit.line)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgba(t.fg_muted))
+                                                .overflow_hidden()
+                                                .child(hit.preview),
+                                        )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .h_full(),
+                ),
             )
             .into_any_element()
     }
 
     fn render_scm_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let rows: Vec<AnyElement> = self
-            .scm_entries
-            .iter()
-            .enumerate()
-            .map(|(idx, e)| {
-                let rel = e.path.clone();
-                let rel_diff = e.path.clone();
-                let staged = e.staged;
-                div()
-                    .id(SharedString::from(format!("scm-{idx}")))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(t.bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_git_diff(&rel_diff, staged, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(if staged {
-                                        rgba(t.success_fg)
-                                    } else {
-                                        rgba(t.warn_fg)
-                                    })
-                                    .child(e.status.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba(t.fg))
-                                    .overflow_hidden()
-                                    .child(e.path.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("scm-act-{idx}")))
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(t.bg_island_elevated))
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.fg_muted))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if staged {
-                                    this.run_git(&["reset", "HEAD", "--", &rel], cx);
-                                } else {
-                                    this.run_git(&["add", "--", &rel], cx);
-                                }
-                            }))
-                            .child(if staged { "-" } else { "+" }),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+        let count = self.scm_entries.len();
 
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.fg_muted))
-                            .child("SOURCE CONTROL"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(2.0))
-                            .child(
-                                icon_button("scm-refresh", "refresh", false, 14.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_scm();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                icon_button("scm-stage-all", "plus", false, 14.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_git(&["add", "-A"], cx);
-                                    })),
-                            )
-                            .child(
-                                icon_button("scm-unstage-all", "minus", false, 14.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_git(&["reset", "HEAD"], cx);
-                                    })),
-                            ),
-                    ),
-            )
             .child(
                 div()
                     .p(px(8.0))
@@ -1990,89 +1737,161 @@ impl MorselApp {
                             .py(px(5.0))
                             .rounded(px(CONTROL_RADIUS))
                             .bg(rgba(t.bg_input))
-                            .border_1()
-                            .border_color(rgba(t.border_subtle))
                             .child(self.scm_commit_input.clone()),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(6.0))
+                            .items_center()
+                            .justify_between()
                             .child(
                                 div()
-                                    .id("scm-commit")
-                                    .flex_1()
-                                    .py(px(5.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(rgba(t.accent))
-                                    .text_color(rgba(t.fg_inverse))
-                                    .text_size(px(12.0))
-                                    .text_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let msg = this.scm_commit_input.read(cx).text().trim().to_string();
-                                        if !msg.is_empty() {
-                                            this.run_git(&["commit", "-m", &msg], cx);
-                                            this.scm_commit_input.update(cx, |ti, cx| ti.set_text("", false, cx));
-                                        }
-                                    }))
-                                    .child("Commit"),
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(2.0))
+                                    .child(
+                                        icon_button("scm-commit", "check", true, 14.0).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                let msg = this
+                                                    .scm_commit_input
+                                                    .read(cx)
+                                                    .text()
+                                                    .trim()
+                                                    .to_string();
+                                                if !msg.is_empty() {
+                                                    this.run_git(&["commit", "-m", &msg], cx);
+                                                    this.scm_commit_input.update(cx, |ti, cx| {
+                                                        ti.set_text("", false, cx);
+                                                    });
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button("scm-stage-all", "plus", false, 14.0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_git(&["add", "-A"], cx);
+                                            })),
+                                    )
+                                    .child(
+                                        icon_button("scm-unstage-all", "minus", false, 14.0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_git(&["reset", "HEAD"], cx);
+                                            })),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id("scm-pull")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(rgba(t.bg_island_elevated))
-                                    .border_1()
-                                    .border_color(rgba(t.border))
-                                    .text_color(rgba(t.fg))
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_git(&["pull", "--ff-only"], cx);
-                                    }))
-                                    .child("Pull"),
-                            )
-                            .child(
-                                div()
-                                    .id("scm-push")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(rgba(t.bg_island_elevated))
-                                    .border_1()
-                                    .border_color(rgba(t.border))
-                                    .text_color(rgba(t.fg))
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_git(&["push"], cx);
-                                    }))
-                                    .child("Push"),
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(2.0))
+                                    .child(
+                                        icon_button("scm-pull", "arrow-left", false, 14.0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_git(&["pull", "--ff-only"], cx);
+                                            })),
+                                    )
+                                    .child(
+                                        icon_button("scm-push", "arrow-up", false, 14.0).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.run_git(&["push"], cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button("scm-refresh", "refresh", false, 14.0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.refresh_scm();
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     ),
             )
             .child(
-                div()
-                    .id("scm-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .px(px(4.0))
-                    .overflow_y_scroll()
-                    .children(if rows.is_empty() {
-                        vec![div()
-                            .p(px(12.0))
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg_dim))
-                            .child("Working tree clean.")
-                            .into_any_element()]
-                    } else {
-                        rows
-                    }),
+                div().flex_1().min_h_0().px(px(4.0)).child(
+                    uniform_list(
+                        "scm-list",
+                        count,
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                            let t = theme();
+                            let start = range.start;
+                            range
+                                .filter_map(|idx| this.scm_entries.get(idx).cloned())
+                                .enumerate()
+                                .map(|(offset, e)| {
+                                    let idx = start + offset;
+                                    let rel = e.path.clone();
+                                    let rel_diff = e.path.clone();
+                                    let staged = e.staged;
+                                    div()
+                                        .id(idx)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgba(t.bg_hover)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_git_diff(&rel_diff, staged, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(if staged {
+                                                            rgba(t.success_fg)
+                                                        } else {
+                                                            rgba(t.warn_fg)
+                                                        })
+                                                        .child(e.status),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgba(t.fg))
+                                                        .overflow_hidden()
+                                                        .child(e.path),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("scm-act-{idx}")))
+                                                .p(px(3.0))
+                                                .rounded(px(4.0))
+                                                .hover(|s| s.bg(rgba(t.bg_island_elevated)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if staged {
+                                                        this.run_git(
+                                                            &["reset", "HEAD", "--", &rel],
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        this.run_git(&["add", "--", &rel], cx);
+                                                    }
+                                                }))
+                                                .child(icon(
+                                                    if staged { "minus" } else { "plus" },
+                                                    11.0,
+                                                    rgba(t.fg_muted).into(),
+                                                )),
+                                        )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .h_full(),
+                ),
             )
             .into_any_element()
     }
@@ -2084,21 +1903,19 @@ impl MorselApp {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .p(px(10.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.fg_muted))
-                            .child("RUN & DEBUG"),
+                            .text_size(px(12.0))
+                            .text_color(rgba(t.fg))
+                            .child(self.debug.config.clone()),
                     )
                     .child(
                         div()
@@ -2110,14 +1927,6 @@ impl MorselApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.debug.active = !this.debug.active;
                                         this.debug.paused = false;
-                                        this.push_log(
-                                            "debug",
-                                            if this.debug.active {
-                                                "Debug session started."
-                                            } else {
-                                                "Debug session stopped."
-                                            },
-                                        );
                                         cx.notify();
                                     })),
                             )
@@ -2134,89 +1943,30 @@ impl MorselApp {
             )
             .child(
                 div()
-                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .child(
+                    .gap(px(4.0))
+                    .children(self.debug.call_stack.iter().map(|s| {
                         div()
-                            .p(px(8.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgba(t.bg_island_elevated))
                             .text_size(px(12.0))
-                            .text_color(rgba(t.fg))
-                            .child(format!("Config: {}", self.debug.config)),
-                    )
-                    .child(
+                            .text_color(rgba(t.fg_muted))
+                            .child(s.clone())
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(self.debug.locals.iter().map(|(k, v)| {
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.fg_muted))
-                                    .child(format!("BREAKPOINTS ({})", self.debug.breakpoints.len())),
-                            )
-                            .children(if self.debug.breakpoints.is_empty() {
-                                vec![div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg_dim))
-                                    .child("None set")
-                                    .into_any_element()]
-                            } else {
-                                self.debug
-                                    .breakpoints
-                                    .iter()
-                                    .map(|(p, l)| {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgba(t.fg))
-                                            .child(format!("{}:{}", p.display(), l))
-                                            .into_any_element()
-                                    })
-                                    .collect()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.fg_muted))
-                                    .child("CALL STACK"),
-                            )
-                            .children(self.debug.call_stack.iter().map(|s| {
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba(t.fg))
-                                    .child(s.clone())
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.fg_muted))
-                                    .child("LOCALS"),
-                            )
-                            .children(self.debug.locals.iter().map(|(k, v)| {
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(6.0))
-                                    .text_size(px(12.0))
-                                    .child(div().text_color(rgba(t.accent)).child(format!("{k}:")))
-                                    .child(div().text_color(rgba(t.fg)).child(v.clone()))
-                            })),
-                    ),
+                            .flex_row()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .child(div().text_color(rgba(t.accent)).child(format!("{k}:")))
+                            .child(div().text_color(rgba(t.fg)).child(v.clone()))
+                    })),
             )
             .into_any_element()
     }
@@ -2236,8 +1986,6 @@ impl MorselApp {
                     .p(px(10.0))
                     .rounded(px(CONTROL_RADIUS))
                     .bg(rgba(t.bg_island_elevated))
-                    .border_1()
-                    .border_color(rgba(t.border_subtle))
                     .child(
                         div()
                             .flex()
@@ -2246,48 +1994,23 @@ impl MorselApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_baseline()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgba(t.fg))
-                                            .child(ext.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgba(t.fg_dim))
-                                            .child(format!("v{}", ext.version)),
-                                    ),
+                                    .text_size(px(12.5))
+                                    .text_color(rgba(t.fg))
+                                    .child(ext.name.clone()),
                             )
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("ext-tog-{idx}")))
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(999.0))
-                                    .bg(if ext.enabled {
-                                        rgba(t.accent_soft)
-                                    } else {
-                                        rgba(t.bg_hover)
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(if ext.enabled {
-                                        rgba(t.accent)
-                                    } else {
-                                        rgba(t.fg_muted)
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(e) = this.extensions.get_mut(idx) {
-                                            e.enabled = !e.enabled;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(if ext.enabled { "Enabled" } else { "Disabled" }),
+                                icon_button(
+                                    SharedString::from(format!("ext-tog-{idx}")),
+                                    "check",
+                                    ext.enabled,
+                                    13.0,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(e) = this.extensions.get_mut(idx) {
+                                        e.enabled = !e.enabled;
+                                    }
+                                    cx.notify();
+                                })),
                             ),
                     )
                     .child(
@@ -2301,123 +2024,92 @@ impl MorselApp {
             .collect();
 
         div()
+            .id("ext-scroll")
             .flex()
             .flex_col()
+            .gap(px(8.0))
+            .p(px(8.0))
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .text_size(px(11.0))
-                    .text_color(rgba(t.fg_muted))
-                    .child("EXTENSIONS"),
-            )
-            .child(
-                div()
-                    .id("ext-scroll")
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .p(px(8.0))
-                    .overflow_y_scroll()
-                    .children(items),
-            )
+            .overflow_y_scroll()
+            .children(items)
             .into_any_element()
     }
 
     fn render_outline_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme();
         let symbols = if let Some(tab) = self.tabs.get(self.active_tab) {
-            scan_outline(&tab.lines, &tab.language)
+            if let Some(ed) = &tab.code_editor {
+                let e = ed.read(cx);
+                scan_outline(&e.lines, &e.language)
+            } else {
+                scan_outline(&tab.lines, &tab.language)
+            }
         } else {
             Vec::new()
         };
 
-        let rows: Vec<AnyElement> = symbols
-            .into_iter()
-            .enumerate()
-            .map(|(i, sym)| {
-                let line = sym.line;
-                div()
-                    .id(SharedString::from(format!("sym-{i}")))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(t.bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                            tab.jump_to(line, 1);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.accent))
-                                    .child(sym.kind),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgba(t.fg))
-                                    .child(sym.name),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(t.fg_dim))
-                            .child(format!("L{line}")),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
+        let count = symbols.len();
         div()
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
+            .p(px(4.0))
             .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .text_size(px(11.0))
-                    .text_color(rgba(t.fg_muted))
-                    .child("OUTLINE"),
-            )
-            .child(
-                div()
-                    .id("outline-scroll")
-                    .flex()
-                    .flex_col()
-                    .p(px(4.0))
-                    .overflow_y_scroll()
-                    .children(if rows.is_empty() {
-                        vec![div()
-                            .p(px(12.0))
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg_dim))
-                            .child("No symbols found in active buffer.")
-                            .into_any_element()]
-                    } else {
-                        rows
+                uniform_list(
+                    "outline-list",
+                    count,
+                    cx.processor(move |_this, range: Range<usize>, _window, cx| {
+                        let t = theme();
+                        range
+                            .filter_map(|i| symbols.get(i).cloned().map(|s| (i, s)))
+                            .map(|(i, sym)| {
+                                let line = sym.line;
+                                div()
+                                    .id(i)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgba(t.bg_hover)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(ed) = this.active_code_editor() {
+                                            ed.update(cx, |e, cx| e.jump_to(line, 1, cx));
+                                            let fh = ed.read(cx).focus_handle.clone();
+                                            window.focus(&fh, cx);
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgba(t.accent))
+                                                    .child(sym.kind),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .text_color(rgba(t.fg))
+                                                    .child(sym.name),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgba(t.fg_dim))
+                                            .child(format!("{line}")),
+                                    )
+                            })
+                            .collect()
                     }),
+                )
+                .h_full(),
             )
             .into_any_element()
     }
@@ -2430,6 +2122,11 @@ impl MorselApp {
             .enumerate()
             .map(|(idx, tab)| {
                 let active = idx == self.active_tab;
+                let dirty = tab
+                    .code_editor
+                    .as_ref()
+                    .map(|ed| ed.read(cx).dirty)
+                    .unwrap_or(tab.dirty);
                 let (badge, badge_color) = tab
                     .path
                     .as_deref()
@@ -2451,8 +2148,12 @@ impl MorselApp {
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(rgba(t.bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.active_tab = idx;
+                        if let Some(ed) = this.tabs.get(idx).and_then(|t| t.code_editor.clone()) {
+                            let fh = ed.read(cx).focus_handle.clone();
+                            window.focus(&fh, cx);
+                        }
                         cx.notify();
                     }))
                     .children(if tab.kind != TabKind::Welcome {
@@ -2471,7 +2172,7 @@ impl MorselApp {
                             .text_color(if active { rgba(t.fg) } else { rgba(t.fg_muted) })
                             .child(tab.title.clone()),
                     )
-                    .children(if tab.dirty {
+                    .children(if dirty {
                         Some(div().size(px(6.0)).rounded(px(999.0)).bg(rgba(t.accent)))
                     } else {
                         None
@@ -2508,50 +2209,31 @@ impl MorselApp {
                     .unwrap_or_else(|| p.to_string_lossy().to_string());
                 rel.replace(['/', '\\'], " › ")
             })
-            .unwrap_or_else(|| {
-                active_tab
-                    .map(|t| t.title.clone())
-                    .unwrap_or_else(|| "Welcome".into())
-            });
-        let active_symbol = active_tab.and_then(active_enclosing_symbol);
-
+            .unwrap_or_default();
+        let active_symbol = active_tab
+            .and_then(|t| t.code_editor.as_ref())
+            .and_then(|ed| ed.read(cx).active_enclosing_symbol());
         let is_md = active_tab.map(|t| t.language == "markdown").unwrap_or(false);
+        let is_pinned = active_tab.map(|t| t.pinned).unwrap_or(false);
+
         let find_q = if self.find_open {
             self.find_input.read(cx).text().to_string()
         } else {
             String::new()
         };
-        let match_count = active_tab
-            .map(|t| t.find_matches(&find_q).len())
+        let match_count = self
+            .active_code_editor()
+            .map(|ed| ed.read(cx).find_matches(&find_q).len())
             .unwrap_or(0);
 
-        let primary_body = self.render_tab_body(self.active_tab, &find_q, cx);
+        let primary_body = self.render_tab_body(self.active_tab, cx);
         let split_body = if self.split_open && self.tabs.len() > 1 {
             let sec_idx = if self.secondary_tab == self.active_tab {
                 (self.active_tab + 1) % self.tabs.len()
             } else {
                 self.secondary_tab
             };
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .border_b_1()
-                            .border_color(rgba(t.border_subtle))
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg_muted))
-                            .child(format!("Split: {}", self.tabs[sec_idx].title)),
-                    )
-                    .child(self.render_tab_body(sec_idx, "", cx))
-                    .into_any_element(),
-            )
+            Some(self.render_tab_body(sec_idx, cx))
         } else {
             None
         };
@@ -2575,8 +2257,9 @@ impl MorselApp {
                             .overflow_hidden()
                             .children(tab_items)
                             .child(
-                                icon_button("tabs-new", "plus", false, 14.0)
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_untitled(cx))),
+                                icon_button("tabs-new", "plus", false, 14.0).on_click(
+                                    cx.listener(|this, _, window, cx| this.new_untitled(window, cx)),
+                                ),
                             ),
                     )
                     .child(
@@ -2586,13 +2269,8 @@ impl MorselApp {
                             .items_center()
                             .gap(px(2.0))
                             .child(
-                                icon_button(
-                                    "tab-pin",
-                                    "pin",
-                                    active_tab.map(|t| t.pinned).unwrap_or(false),
-                                    14.0,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_pin_active(cx))),
+                                icon_button("tab-pin", "pin", is_pinned, 14.0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pin_active(cx))),
                             )
                             .children(if is_md {
                                 Some(
@@ -2625,61 +2303,50 @@ impl MorselApp {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .px(px(12.0))
-                    .pb(px(6.0))
-                    .border_b_1()
-                    .border_color(rgba(t.border_subtle))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(12.0))
-                            .text_color(rgba(t.fg_muted))
-                            .child(breadcrumb)
-                            .children(active_symbol.map(|(name, kind, _)| {
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(div().text_color(rgba(t.fg_dim)).child("›"))
-                                    .child(
-                                        div()
-                                            .px(px(4.0))
-                                            .py(px(1.0))
-                                            .rounded(px(3.0))
-                                            .bg(rgba(t.accent_soft))
-                                            .text_size(px(10.0))
-                                            .text_color(rgba(t.accent))
-                                            .child(kind),
-                                    )
-                                    .child(div().text_color(rgba(t.fg)).child(name))
-                            })),
-                    ),
-            )
+            .children(if !breadcrumb.is_empty() {
+                Some(
+                    div()
+                        .px(px(12.0))
+                        .pb(px(5.0))
+                        .border_b_1()
+                        .border_color(rgba(t.border_subtle))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(11.5))
+                        .text_color(rgba(t.fg_muted))
+                        .child(breadcrumb)
+                        .children(active_symbol.map(|(name, kind, _)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(div().text_color(rgba(t.fg_dim)).child("›"))
+                                .child(div().text_color(rgba(t.accent)).child(kind))
+                                .child(div().text_color(rgba(t.fg)).child(name))
+                        }))
+                        .into_any_element(),
+                )
+            } else {
+                None
+            })
             .children(if self.find_open {
                 Some(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(12.0))
+                        .gap(px(6.0))
+                        .px(px(10.0))
                         .py(px(6.0))
                         .bg(rgba(t.bg_island_elevated))
                         .border_b_1()
                         .border_color(rgba(t.border_subtle))
                         .child(
                             div()
-                                .w(px(180.0))
+                                .w(px(170.0))
                                 .px(px(8.0))
                                 .py(px(4.0))
                                 .rounded(px(6.0))
@@ -2690,16 +2357,15 @@ impl MorselApp {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgba(t.fg_dim))
-                                .child(format!("{match_count} matches")),
+                                .child(format!("{match_count}")),
                         )
                         .child(
                             icon_button("find-prev", "chevron-left", false, 13.0).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     let q = this.find_input.read(cx).text().to_string();
-                                    if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                                        tab.jump_prev_match(&q);
+                                    if let Some(ed) = this.active_code_editor() {
+                                        ed.update(cx, |e, cx| e.jump_prev_match(&q, cx));
                                     }
-                                    cx.notify();
                                 }),
                             ),
                         )
@@ -2707,16 +2373,15 @@ impl MorselApp {
                             icon_button("find-next", "chevron-right", false, 13.0).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     let q = this.find_input.read(cx).text().to_string();
-                                    if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                                        tab.jump_next_match(&q);
+                                    if let Some(ed) = this.active_code_editor() {
+                                        ed.update(cx, |e, cx| e.jump_next_match(&q, cx));
                                     }
-                                    cx.notify();
                                 }),
                             ),
                         )
                         .child(
                             div()
-                                .w(px(160.0))
+                                .w(px(150.0))
                                 .px(px(8.0))
                                 .py(px(4.0))
                                 .rounded(px(6.0))
@@ -2724,24 +2389,17 @@ impl MorselApp {
                                 .child(self.replace_input.clone()),
                         )
                         .child(
-                            div()
-                                .id("find-rep-all")
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(t.accent))
-                                .text_size(px(12.0))
-                                .text_color(rgba(t.fg_inverse))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            icon_button("find-rep-all", "check", false, 13.0).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     let f = this.find_input.read(cx).text().to_string();
                                     let r = this.replace_input.read(cx).text().to_string();
-                                    if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                                        tab.replace_all(&f, &r);
+                                    if let Some(ed) = this.active_code_editor() {
+                                        ed.update(cx, |e, cx| {
+                                            e.replace_all(&f, &r, cx);
+                                        });
                                     }
-                                    cx.notify();
-                                }))
-                                .child("Replace All"),
+                                }),
+                            ),
                         )
                         .child(
                             icon_button("find-close", "x", false, 13.0).on_click(cx.listener(
@@ -2773,7 +2431,7 @@ impl MorselApp {
                             .child(
                                 div()
                                     .id("split-resize")
-                                    .w(px(5.0))
+                                    .w(px(4.0))
                                     .h_full()
                                     .bg(rgba(t.border_subtle))
                                     .cursor_ew_resize()
@@ -2781,8 +2439,11 @@ impl MorselApp {
                                         MouseButton::Left,
                                         cx.listener(|this, e: &MouseDownEvent, _, _| {
                                             let x: f32 = e.position.x.into();
-                                            this.resizing =
-                                                Some((ResizeTarget::SplitRatio, x, this.split_ratio));
+                                            this.resizing = Some((
+                                                ResizeTarget::SplitRatio,
+                                                x,
+                                                this.split_ratio,
+                                            ));
                                         }),
                                     ),
                             )
@@ -2793,46 +2454,39 @@ impl MorselApp {
             .into_any_element()
     }
 
-    fn render_tab_body(&self, idx: usize, find_q: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(tab) = self.tabs.get(idx) else {
+    fn render_tab_body(&mut self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(kind) = self.tabs.get(idx).map(|t| t.kind) else {
             return div().flex_1().into_any_element();
         };
-        match tab.kind {
+        match kind {
             TabKind::Welcome => render_welcome_view(
                 &self.history,
                 cx,
                 |this, cx| this.prompt_open_folder(cx),
-                |this, cx| this.new_untitled(cx),
+                |this, cx| {
+                    let id = this.alloc_id();
+                    let mut tab = EditorTab::untitled(id, this.tabs.len() + 1);
+                    tab.ensure_code_editor(cx);
+                    this.tabs.push(tab);
+                    this.active_tab = this.tabs.len() - 1;
+                    cx.notify();
+                },
                 |this, cx| {
                     this.palette_mode = Some(PaletteMode::Commands);
                     cx.notify();
                 },
                 |this, path, cx| this.open_folder_at(path, cx),
-                |this, path, cx| this.open_file_at(&path, None, None, cx),
+                |this, path, cx| this.open_file_at(&path, None, None, None, cx),
             ),
-            TabKind::Text => render_text_editor(
-                tab,
-                &self.settings,
-                find_q,
-                cx,
-                move |this, line_idx, cx| {
-                    if let Some(t) = this.tabs.get_mut(idx) {
-                        t.jump_to(line_idx + 1, 1);
-                    }
-                    cx.notify();
-                },
-                move |this, delta, cx| {
-                    if let Some(t) = this.tabs.get_mut(idx) {
-                        t.scroll_by(delta);
-                    }
-                    cx.notify();
-                },
-            ),
-            TabKind::MarkdownPreview => render_markdown_preview(tab),
-            TabKind::Hex => render_hex_view(tab),
-            TabKind::Csv => render_csv_view(tab),
-            TabKind::Diff => render_diff_view(tab),
-            TabKind::Image => render_image_view(tab),
+            TabKind::Text => {
+                let ed = self.tabs[idx].ensure_code_editor(cx);
+                div().flex().flex_1().min_w_0().min_h_0().child(ed).into_any_element()
+            }
+            TabKind::MarkdownPreview => render_markdown_preview(&self.tabs[idx]),
+            TabKind::Hex => render_hex_view(&self.tabs[idx]),
+            TabKind::Csv => render_csv_view(&self.tabs[idx]),
+            TabKind::Diff => render_diff_view(&self.tabs[idx]),
+            TabKind::Image => render_image_view(&self.tabs[idx]),
         }
     }
 
@@ -2890,28 +2544,11 @@ impl MorselApp {
                     })
                     .collect();
 
-                let term_lines: Vec<AnyElement> = self
+                let line_count = self
                     .terminals
                     .get(self.active_terminal)
-                    .map(|term| {
-                        term.lines
-                            .iter()
-                            .map(|l| {
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(if l.starts_with("$ ") {
-                                        rgba(t.accent)
-                                    } else if l.starts_with("[err]") {
-                                        rgba(t.danger_fg)
-                                    } else {
-                                        rgba(t.fg)
-                                    })
-                                    .child(l.clone())
-                                    .into_any_element()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .map(|t| t.lines.len())
+                    .unwrap_or(0);
 
                 div()
                     .flex()
@@ -2931,15 +2568,36 @@ impl MorselApp {
                             .children(term_tabs),
                     )
                     .child(
-                        div()
-                            .id("term-scroll")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .p(px(10.0))
-                            .gap(px(2.0))
-                            .overflow_y_scroll()
-                            .children(term_lines),
+                        div().flex_1().min_h_0().px(px(10.0)).py(px(6.0)).child(
+                            uniform_list(
+                                "term-lines",
+                                line_count,
+                                cx.processor(|this, range: Range<usize>, _window, _cx| {
+                                    let t = theme();
+                                    let lines = this
+                                        .terminals
+                                        .get(this.active_terminal)
+                                        .map(|term| &term.lines);
+                                    range
+                                        .filter_map(|i| lines.and_then(|ls| ls.get(i)).cloned())
+                                        .map(|l| {
+                                            div()
+                                                .h(px(18.0))
+                                                .text_size(px(12.5))
+                                                .text_color(if l.starts_with("$ ") {
+                                                    rgba(t.accent)
+                                                } else if l.starts_with("[err]") {
+                                                    rgba(t.danger_fg)
+                                                } else {
+                                                    rgba(t.fg)
+                                                })
+                                                .child(l)
+                                        })
+                                        .collect()
+                                }),
+                            )
+                            .h_full(),
+                        ),
                     )
                     .child(
                         div()
@@ -2957,92 +2615,109 @@ impl MorselApp {
                     .into_any_element()
             }
             BottomTab::Problems => {
-                let items: Vec<AnyElement> = self
-                    .problems
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let path = p.path.clone();
-                        let line = p.line;
-                        let col = p.column;
-                        div()
-                            .id(SharedString::from(format!("prob-{i}")))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(t.bg_hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_file_at(&path, Some(line), Some(col), cx);
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(match p.severity {
-                                        ProblemSeverity::Error => rgba(t.danger_fg),
-                                        ProblemSeverity::Warning => rgba(t.warn_fg),
-                                    })
-                                    .child(format!("{}:{}:{}", p.file_name, p.line, p.column)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba(t.fg))
-                                    .child(p.message.clone()),
-                            )
-                            .into_any_element()
-                    })
-                    .collect();
-
+                let p_count = self.problems.len();
                 div()
-                    .id("prob-scroll")
-                    .flex()
-                    .flex_col()
                     .flex_1()
-                    .py(px(6.0))
-                    .overflow_y_scroll()
-                    .children(if items.is_empty() {
-                        vec![div()
-                            .p(px(12.0))
-                            .text_size(px(12.5))
-                            .text_color(rgba(t.fg_dim))
-                            .child("No problems detected in open buffers.")
-                            .into_any_element()]
-                    } else {
-                        items
-                    })
+                    .min_h_0()
+                    .p(px(6.0))
+                    .child(
+                        uniform_list(
+                            "prob-list",
+                            p_count,
+                            cx.processor(|this, range: Range<usize>, _window, cx| {
+                                let t = theme();
+                                let start = range.start;
+                                range
+                                    .filter_map(|i| this.problems.get(i).cloned())
+                                    .enumerate()
+                                    .map(|(offset, p)| {
+                                        let i = start + offset;
+                                        let path = p.path.clone();
+                                        let line = p.line;
+                                        let col = p.column;
+                                        div()
+                                            .id(i)
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgba(t.bg_hover)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_file_at(
+                                                    &path,
+                                                    Some(line),
+                                                    Some(col),
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(match p.severity {
+                                                        ProblemSeverity::Error => rgba(t.danger_fg),
+                                                        ProblemSeverity::Warning => rgba(t.warn_fg),
+                                                    })
+                                                    .child(format!(
+                                                        "{}:{}",
+                                                        p.file_name, p.line
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgba(t.fg))
+                                                    .child(p.message),
+                                            )
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .h_full(),
+                    )
                     .into_any_element()
             }
             BottomTab::Logs => {
-                let items: Vec<AnyElement> = self
-                    .logs
-                    .iter()
-                    .map(|l| {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(2.0))
-                            .text_size(px(12.0))
-                            .child(div().text_color(rgba(t.fg_dim)).child(l.timestamp.clone()))
-                            .child(div().text_color(rgba(t.accent)).child(format!("[{}]", l.source)))
-                            .child(div().text_color(rgba(t.fg)).child(l.message.clone()))
-                            .into_any_element()
-                    })
-                    .collect();
-
+                let l_count = self.logs.len();
                 div()
-                    .id("logs-scroll")
-                    .flex()
-                    .flex_col()
                     .flex_1()
-                    .py(px(6.0))
-                    .overflow_y_scroll()
-                    .children(items)
+                    .min_h_0()
+                    .p(px(6.0))
+                    .child(
+                        uniform_list(
+                            "logs-list",
+                            l_count,
+                            cx.processor(|this, range: Range<usize>, _window, _cx| {
+                                let t = theme();
+                                range
+                                    .filter_map(|i| this.logs.get(i).cloned())
+                                    .map(|l| {
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(8.0))
+                                            .h(px(20.0))
+                                            .px(px(8.0))
+                                            .text_size(px(12.0))
+                                            .child(
+                                                div().text_color(rgba(t.fg_dim)).child(l.timestamp),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(rgba(t.accent))
+                                                    .child(format!("[{}]", l.source)),
+                                            )
+                                            .child(div().text_color(rgba(t.fg)).child(l.message))
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .h_full(),
+                    )
                     .into_any_element()
             }
         };
@@ -3057,22 +2732,51 @@ impl MorselApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .py(px(5.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
                     .border_b_1()
                     .border_color(rgba(t.border_subtle))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(6.0))
-                            .child(self.bottom_tab_btn("Terminal", BottomTab::Terminal, cx))
-                            .child(self.bottom_tab_btn(
-                                &format!("Problems ({})", self.problems.len()),
-                                BottomTab::Problems,
-                                cx,
-                            ))
-                            .child(self.bottom_tab_btn("Logs", BottomTab::Logs, cx)),
+                            .gap(px(2.0))
+                            .child(
+                                icon_button(
+                                    "btab-term",
+                                    "terminal",
+                                    self.bottom_tab == BottomTab::Terminal,
+                                    14.0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bottom_tab = BottomTab::Terminal;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                icon_button(
+                                    "btab-prob",
+                                    "alert-triangle",
+                                    self.bottom_tab == BottomTab::Problems,
+                                    14.0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bottom_tab = BottomTab::Problems;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                icon_button(
+                                    "btab-logs",
+                                    "list",
+                                    self.bottom_tab == BottomTab::Logs,
+                                    14.0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bottom_tab = BottomTab::Logs;
+                                    cx.notify();
+                                })),
+                            ),
                     )
                     .child(
                         div()
@@ -3131,31 +2835,6 @@ impl MorselApp {
             .into_any_element()
     }
 
-    fn bottom_tab_btn(&self, label: &str, tab: BottomTab, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme();
-        let active = self.bottom_tab == tab;
-        div()
-            .id(SharedString::from(format!("btab-{label}")))
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
-            .bg(if active {
-                rgba(t.bg_active)
-            } else {
-                rgba(0x00000000)
-            })
-            .text_size(px(12.0))
-            .text_color(if active { rgba(t.fg) } else { rgba(t.fg_muted) })
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(t.bg_hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.bottom_tab = tab;
-                cx.notify();
-            }))
-            .child(label.to_string())
-            .into_any_element()
-    }
-
     fn render_ai_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         let msgs: Vec<AnyElement> = self
@@ -3192,7 +2871,7 @@ impl MorselApp {
                                     } else {
                                         rgba(t.fg_muted)
                                     })
-                                    .child(if is_user { "You" } else { "Morsel AI" }),
+                                    .child(if is_user { "You" } else { "AI" }),
                             )
                             .child(
                                 div()
@@ -3247,7 +2926,7 @@ impl MorselApp {
                     .items_center()
                     .justify_between()
                     .px(px(10.0))
-                    .py(px(8.0))
+                    .py(px(6.0))
                     .border_b_1()
                     .border_color(rgba(t.border_subtle))
                     .child(
@@ -3257,16 +2936,16 @@ impl MorselApp {
                             .items_center()
                             .gap(px(6.0))
                             .child(icon("sparkle", 14.0, rgba(t.accent).into()))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgba(t.fg_muted))
-                                    .child(if self.ai_busy {
-                                        "AI ASSISTANT (thinking...)"
-                                    } else {
-                                        "AI ASSISTANT"
-                                    }),
-                            ),
+                            .children(if self.ai_busy {
+                                Some(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgba(t.fg_muted))
+                                        .child("..."),
+                                )
+                            } else {
+                                None
+                            }),
                     )
                     .child(
                         div()
@@ -3274,12 +2953,19 @@ impl MorselApp {
                             .flex_row()
                             .gap(px(2.0))
                             .child(
-                                icon_button("ai-regen", "rotate-ccw", false, 14.0).on_click(
+                                icon_button("ai-attach", "pin", self.ai_attach_active, 13.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai_attach_active = !this.ai_attach_active;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                icon_button("ai-regen", "rotate-ccw", false, 13.0).on_click(
                                     cx.listener(|this, _, _, cx| this.regenerate_last_ai(cx)),
                                 ),
                             )
                             .child(
-                                icon_button("ai-clear", "trash", false, 14.0).on_click(
+                                icon_button("ai-clear", "trash", false, 13.0).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.ai_messages.clear();
                                         cx.notify();
@@ -3287,7 +2973,7 @@ impl MorselApp {
                                 ),
                             )
                             .child(
-                                icon_button("ai-close", "x", false, 14.0).on_click(cx.listener(
+                                icon_button("ai-close", "x", false, 13.0).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.ai_open = false;
                                         cx.notify();
@@ -3304,69 +2990,15 @@ impl MorselApp {
                     .gap(px(8.0))
                     .p(px(10.0))
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .children(msgs),
             )
             .child(
                 div()
-                    .p(px(10.0))
+                    .p(px(8.0))
                     .border_t_1()
                     .border_color(rgba(t.border_subtle))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .id("ai-attach")
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(999.0))
-                                    .bg(if self.ai_attach_active {
-                                        rgba(t.accent_soft)
-                                    } else {
-                                        rgba(t.bg_input)
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ai_attach_active = !this.ai_attach_active;
-                                        cx.notify();
-                                    }))
-                                    .child(if self.ai_attach_active {
-                                        "@ Active Buffer"
-                                    } else {
-                                        "No Attachment"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("ai-model-cycle")
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(999.0))
-                                    .bg(rgba(t.bg_input))
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(t.fg_muted))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.ai_model = match this.settings.ai_model.as_str() {
-                                            "claude-sonnet-4" => "gpt-4o".into(),
-                                            "gpt-4o" => "gemini-2.5-pro".into(),
-                                            _ => "claude-sonnet-4".into(),
-                                        };
-                                        this.settings.save();
-                                        cx.notify();
-                                    }))
-                                    .child(self.settings.ai_model.clone()),
-                            ),
-                    )
                     .child(
                         div()
                             .flex()
@@ -3377,8 +3009,6 @@ impl MorselApp {
                             .py(px(6.0))
                             .rounded(px(CONTROL_RADIUS))
                             .bg(rgba(t.bg_input))
-                            .border_1()
-                            .border_color(rgba(t.border_subtle))
                             .child(div().flex_1().child(self.ai_input.clone()))
                             .child(
                                 icon_button("ai-send", "arrow-up", true, 14.0).on_click(
@@ -3392,15 +3022,14 @@ impl MorselApp {
 
     fn render_statusbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let active = self.tabs.get(self.active_tab);
-        let ln = active.map(|t| t.cursor_line + 1).unwrap_or(1);
-        let col = active.map(|t| t.cursor_col + 1).unwrap_or(1);
-        let sel_chars = active
-            .and_then(|t| t.selected_text())
-            .map(|s| s.chars().count())
-            .unwrap_or(0);
-        let eol = active.map(|t| t.eol.label()).unwrap_or("LF");
-        let lang = active.map(|t| t.language.as_str()).unwrap_or("plaintext");
+        let active_ed = self.active_code_editor();
+        let (ln, col) = active_ed
+            .as_ref()
+            .map(|ed| {
+                let e = ed.read(cx);
+                (e.cursor_line + 1, e.cursor_col + 1)
+            })
+            .unwrap_or((1, 1));
         let errors = self
             .problems
             .iter()
@@ -3449,15 +3078,10 @@ impl MorselApp {
                             .child(
                                 self.git_branch
                                     .clone()
-                                    .unwrap_or_else(|| "no-git".into()),
+                                    .unwrap_or_else(|| "git".into()),
                             )
                             .children(if self.git_ahead > 0 || self.git_behind > 0 {
                                 Some(format!(" ↑{} ↓{}", self.git_ahead, self.git_behind))
-                            } else {
-                                None
-                            })
-                            .children(if !self.scm_entries.is_empty() {
-                                Some(format!(" ({})", self.scm_entries.len()))
                             } else {
                                 None
                             }),
@@ -3480,27 +3104,7 @@ impl MorselApp {
                                 cx.notify();
                             }))
                             .child(icon("alert-triangle", 12.0, rgba(t.warn_fg).into()))
-                            .child(format!("{errors} err, {warns} warn")),
-                    )
-                    .child(
-                        div()
-                            .id("sb-term")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(t.bg_hover)).text_color(rgba(t.fg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bottom_open = !this.bottom_open;
-                                this.bottom_tab = BottomTab::Terminal;
-                                cx.notify();
-                            }))
-                            .child(icon("terminal", 12.0, rgba(t.fg_muted).into()))
-                            .child("Terminal"),
+                            .child(format!("{errors} / {warns}")),
                     ),
             )
             .child(
@@ -3509,11 +3113,6 @@ impl MorselApp {
                     .flex_row()
                     .items_center()
                     .gap(px(12.0))
-                    .children(if sel_chars > 0 {
-                        Some(format!("({sel_chars} chars)"))
-                    } else {
-                        None
-                    })
                     .child(
                         div()
                             .id("sb-pos")
@@ -3522,64 +3121,7 @@ impl MorselApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(PaletteMode::GoToLine, window, cx);
                             }))
-                            .child(format!("Ln {ln}, Col {col}")),
-                    )
-                    .child(
-                        div()
-                            .id("sb-tabsize")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(t.fg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.tab_size = if this.settings.tab_size == 4 { 2 } else { 4 };
-                                this.settings.save();
-                                cx.notify();
-                            }))
-                            .child(format!("Spaces: {}", self.settings.tab_size)),
-                    )
-                    .child("UTF-8")
-                    .child(
-                        div()
-                            .id("sb-eol")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(t.fg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                                    tab.eol = if tab.eol == Eol::Lf { Eol::Crlf } else { Eol::Lf };
-                                    tab.dirty = true;
-                                }
-                                cx.notify();
-                            }))
-                            .child(eol),
-                    )
-                    .child(
-                        div()
-                            .id("sb-lang")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(t.fg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                                    let idx = PICKABLE_LANGUAGES
-                                        .iter()
-                                        .position(|&l| l == tab.language)
-                                        .unwrap_or(0);
-                                    let next = PICKABLE_LANGUAGES[(idx + 1) % PICKABLE_LANGUAGES.len()];
-                                    tab.language = next.to_string();
-                                }
-                                cx.notify();
-                            }))
-                            .child(lang.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id("sb-theme")
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(t.bg_island))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(t.fg)))
-                            .on_click(cx.listener(|this, _, _, cx| this.cycle_theme(cx)))
-                            .child(self.settings.theme.label()),
+                            .child(format!("{ln}:{col}")),
                     )
                     .child(
                         div()
@@ -3667,7 +3209,8 @@ impl MorselApp {
                 })
                 .collect(),
             PaletteMode::GoToFile => {
-                let files = collect_all_workspace_files(&self.roots, self.settings.hide_dotfiles);
+                let hide = global_settings(cx).hide_dotfiles;
+                let files = collect_all_workspace_files(&self.roots, hide);
                 files
                     .into_iter()
                     .filter(|p| q.is_empty() || p.to_string_lossy().to_lowercase().contains(&q))
@@ -3691,9 +3234,9 @@ impl MorselApp {
                             .rounded(px(6.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(t.bg_hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.palette_mode = None;
-                                this.open_file_at(&p_click, None, None, cx);
+                                this.open_file_at(&p_click, None, None, Some(window), cx);
                             }))
                             .child(div().text_size(px(13.0)).text_color(rgba(t.fg)).child(name))
                             .child(div().text_size(px(11.5)).text_color(rgba(t.fg_dim)).child(full))
@@ -3706,7 +3249,7 @@ impl MorselApp {
                 .py(px(8.0))
                 .text_size(px(12.5))
                 .text_color(rgba(t.fg_muted))
-                .child("Enter a line number and press Enter to jump.")
+                .child("Enter line number")
                 .into_any_element()],
         };
 
@@ -3725,7 +3268,7 @@ impl MorselApp {
             .child(
                 div()
                     .id("palette-card")
-                    .w(px(560.0))
+                    .w(px(540.0))
                     .max_h(px(420.0))
                     .p(px(10.0))
                     .rounded(px(12.0))
@@ -3754,248 +3297,6 @@ impl MorselApp {
                             .overflow_y_scroll()
                             .children(items),
                     ),
-            )
-            .into_any_element()
-    }
-
-    fn render_settings_modal(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme();
-        let tab_btn = |label: &'static str, cat: SettingsCategory, cx: &mut Context<Self>| {
-            let active = self.settings_tab == cat;
-            div()
-                .id(SharedString::from(format!("set-tab-{label}")))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(if active { rgba(t.bg_active) } else { rgba(0x00000000) })
-                .text_size(px(12.5))
-                .text_color(if active { rgba(t.fg) } else { rgba(t.fg_muted) })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings_tab = cat;
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        let body: AnyElement = match self.settings_tab {
-            SettingsCategory::Appearance => div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgba(t.fg))
-                        .child("Color Theme"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .children(ThemeKind::ALL.into_iter().map(|kind| {
-                            let active = self.settings.theme == kind;
-                            div()
-                                .id(SharedString::from(format!("thm-{}", kind.label())))
-                                .px(px(14.0))
-                                .py(px(8.0))
-                                .rounded(px(CONTROL_RADIUS))
-                                .bg(if active {
-                                    rgba(t.accent)
-                                } else {
-                                    rgba(t.bg_island_elevated)
-                                })
-                                .border_1()
-                                .border_color(rgba(t.border))
-                                .text_size(px(12.5))
-                                .text_color(if active {
-                                    rgba(t.fg_inverse)
-                                } else {
-                                    rgba(t.fg)
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_theme_kind(kind, cx);
-                                }))
-                                .child(kind.label())
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .p(px(10.0))
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(rgba(t.bg_island_elevated))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(rgba(t.fg))
-                                .child(format!("Editor Font Size: {:.1}px", self.settings.font_size)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .child(
-                                    icon_button("font-dec", "minus", false, 13.0).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.settings.font_size =
-                                                (this.settings.font_size - 1.0).max(10.0);
-                                            this.settings.save();
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
-                                .child(
-                                    icon_button("font-inc", "plus", false, 13.0).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.settings.font_size =
-                                                (this.settings.font_size + 1.0).min(24.0);
-                                            this.settings.save();
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-            SettingsCategory::Editor => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(self.setting_toggle_row("Word Wrap", self.settings.word_wrap, cx, |this| {
-                    this.settings.word_wrap = !this.settings.word_wrap;
-                }))
-                .child(self.setting_toggle_row("Minimap", self.settings.minimap, cx, |this| {
-                    this.settings.minimap = !this.settings.minimap;
-                }))
-                .child(self.setting_toggle_row(
-                    "Relative Line Numbers",
-                    self.settings.relative_line_numbers,
-                    cx,
-                    |this| {
-                        this.settings.relative_line_numbers = !this.settings.relative_line_numbers;
-                    },
-                ))
-                .child(self.setting_toggle_row("Auto Save", self.settings.auto_save, cx, |this| {
-                    this.settings.auto_save = !this.settings.auto_save;
-                }))
-                .into_any_element(),
-            SettingsCategory::Ai => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgba(t.fg_muted))
-                        .child("OpenAI-compatible API Key (optional — local mode works without one)"),
-                )
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(rgba(t.bg_input))
-                        .border_1()
-                        .border_color(rgba(t.border_subtle))
-                        .child(self.ai_key_input.clone()),
-                )
-                .into_any_element(),
-        };
-
-        div()
-            .id("settings-overlay")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000080))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.settings_open = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .id("settings-card")
-                    .w(px(580.0))
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(rgba(t.bg_island))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .on_click(|_, _, _| {})
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(6.0))
-                                    .child(tab_btn("Appearance", SettingsCategory::Appearance, cx))
-                                    .child(tab_btn("Editor", SettingsCategory::Editor, cx))
-                                    .child(tab_btn("AI", SettingsCategory::Ai, cx)),
-                            )
-                            .child(
-                                icon_button("set-close", "x", false, 14.0).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.settings_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
-    fn setting_toggle_row(
-        &self,
-        label: &'static str,
-        value: bool,
-        cx: &mut Context<Self>,
-        toggle: fn(&mut Self),
-    ) -> AnyElement {
-        let t = theme();
-        div()
-            .id(SharedString::from(format!("set-row-{label}")))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .p(px(10.0))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(rgba(t.bg_island_elevated))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                toggle(this);
-                this.settings.save();
-                cx.notify();
-            }))
-            .child(div().text_size(px(13.0)).text_color(rgba(t.fg)).child(label))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded(px(999.0))
-                    .bg(if value { rgba(t.accent) } else { rgba(t.bg_hover) })
-                    .text_size(px(11.5))
-                    .text_color(if value { rgba(t.fg_inverse) } else { rgba(t.fg_muted) })
-                    .child(if value { "On" } else { "Off" }),
             )
             .into_any_element()
     }
@@ -4045,9 +3346,9 @@ impl MorselApp {
             .child(
                 div()
                     .id("shortcuts-card")
-                    .w(px(520.0))
-                    .max_h(px(480.0))
-                    .p(px(16.0))
+                    .w(px(500.0))
+                    .max_h(px(460.0))
+                    .p(px(14.0))
                     .rounded(px(12.0))
                     .bg(rgba(t.bg_island))
                     .border_1()
@@ -4064,9 +3365,9 @@ impl MorselApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(px(13.5))
                                     .text_color(rgba(t.fg))
-                                    .child("Keyboard Shortcuts"),
+                                    .child("Shortcuts"),
                             )
                             .child(
                                 icon_button("sc-close", "x", false, 14.0).on_click(cx.listener(
@@ -4097,7 +3398,7 @@ impl MorselApp {
             .absolute()
             .right(px(12.0))
             .bottom(px(34.0))
-            .w(px(320.0))
+            .w(px(300.0))
             .p(px(10.0))
             .rounded(px(12.0))
             .bg(rgba(t.bg_island))
@@ -4119,16 +3420,12 @@ impl MorselApp {
                             .child("Notifications"),
                     )
                     .child(
-                        div()
-                            .id("notif-clear")
-                            .text_size(px(11.5))
-                            .text_color(rgba(t.accent))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        icon_button("notif-clear", "trash", false, 13.0).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.notifications.clear();
                                 cx.notify();
-                            }))
-                            .child("Clear All"),
+                            },
+                        )),
                     ),
             )
             .children(self.notifications.iter().take(6).map(|n| {
@@ -4208,17 +3505,16 @@ impl Render for MorselApp {
                     }
                 }),
             )
-            .on_key_down(cx.listener(Self::on_editor_key_down))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open_folder(cx)))
-            .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_untitled(cx)))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| this.new_untitled(window, cx)))
             .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save_active(cx)))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, _, cx| this.close_other_tabs(cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, _, cx| this.close_all_tabs(cx)))
             .on_action(cx.listener(|this, _: &PinTab, _, cx| this.toggle_pin_active(cx)))
-            .on_action(cx.listener(|this, _: &ReopenClosedTab, _, cx| this.reopen_closed(cx)))
+            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| this.reopen_closed(window, cx)))
             .on_action(cx.listener(|this, _: &SplitEditor, _, cx| {
                 this.split_open = !this.split_open;
                 cx.notify();
@@ -4260,10 +3556,7 @@ impl Render for MorselApp {
                 this.search_input.read(cx).focus_handle(cx).focus(window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.settings_open = !this.settings_open;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|_, _: &OpenSettings, _, cx| open_settings_window(cx)))
             .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, _, cx| {
                 this.shortcuts_open = !this.shortcuts_open;
                 cx.notify();
@@ -4295,92 +3588,37 @@ impl Render for MorselApp {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &RunActiveFile, _, cx| this.run_active_file(cx)))
-            .on_action(cx.listener(|this, _: &CycleTheme, _, cx| this.cycle_theme(cx)))
-            .on_action(cx.listener(|this, _: &ToggleWordWrap, _, cx| {
-                this.settings.word_wrap = !this.settings.word_wrap;
-                this.settings.save();
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &ToggleComment, _, cx| this.toggle_comment_active(cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, _, cx| this.format_active(cx)))
             .on_action(cx.listener(|this, _: &MoveLineUp, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.move_line_up();
+                if let Some(ed) = this.active_code_editor() {
+                    ed.update(cx, |e, cx| e.move_line_up(cx));
                 }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &MoveLineDown, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.move_line_down();
+                if let Some(ed) = this.active_code_editor() {
+                    ed.update(cx, |e, cx| e.move_line_down(cx));
                 }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CopyLineDown, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.copy_line_down();
+                if let Some(ed) = this.active_code_editor() {
+                    ed.update(cx, |e, cx| e.copy_line_down(cx));
                 }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| {
                 let q = this.find_input.read(cx).text().to_string();
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.jump_next_match(&q);
+                if let Some(ed) = this.active_code_editor() {
+                    ed.update(cx, |e, cx| e.jump_next_match(&q, cx));
                 }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindPrev, _, cx| {
                 let q = this.find_input.read(cx).text().to_string();
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.jump_prev_match(&q);
+                if let Some(ed) = this.active_code_editor() {
+                    ed.update(cx, |e, cx| e.jump_prev_match(&q, cx));
                 }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.undo();
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.redo();
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.select_all();
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab) {
-                    let text = tab.selected_text().unwrap_or_else(|| tab.text_value());
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    if let Some(text) = tab.selected_text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        tab.delete_selection();
-                    }
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                            tab.insert_str(&text);
-                        }
-                    }
-                }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, _, cx| {
                 this.palette_mode = None;
-                this.settings_open = false;
                 this.shortcuts_open = false;
                 this.notifications_open = false;
                 this.new_entry_prompt = None;
@@ -4482,11 +3720,6 @@ impl Render for MorselApp {
             )
             .child(statusbar)
             .children(self.palette_mode.map(|m| self.render_palette_modal(m, cx)))
-            .children(if self.settings_open {
-                Some(self.render_settings_modal(cx))
-            } else {
-                None
-            })
             .children(if self.shortcuts_open {
                 Some(self.render_shortcuts_modal(cx))
             } else {

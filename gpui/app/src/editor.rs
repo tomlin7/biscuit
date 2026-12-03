@@ -4,9 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    div, img, prelude::*, px, rgba, AnyElement, IntoElement, ScrollWheelEvent, SharedString,
+    div, img, prelude::*, px, rgba, AnyElement, App, Entity, IntoElement, ScrollWheelEvent,
+    SharedString,
 };
 
+use crate::code_editor::CodeEditor;
 use crate::state::{language_from_path, scan_outline, AppSettings, RecentHistory};
 use crate::style::{icon, theme, CONTROL_RADIUS};
 
@@ -62,6 +64,7 @@ pub struct EditorTab {
     pub eol: Eol,
     pub undo_stack: Vec<(Vec<String>, usize, usize)>,
     pub redo_stack: Vec<(Vec<String>, usize, usize)>,
+    pub code_editor: Option<Entity<CodeEditor>>,
 }
 
 impl EditorTab {
@@ -84,6 +87,7 @@ impl EditorTab {
             eol: Eol::Lf,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            code_editor: None,
         }
     }
 
@@ -106,6 +110,7 @@ impl EditorTab {
             eol: Eol::Lf,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            code_editor: None,
         }
     }
 
@@ -136,6 +141,7 @@ impl EditorTab {
                 eol: Eol::Lf,
                 undo_stack: Vec::new(),
                 redo_stack: Vec::new(),
+                code_editor: None,
             });
         }
 
@@ -161,6 +167,7 @@ impl EditorTab {
                 eol: Eol::Lf,
                 undo_stack: Vec::new(),
                 redo_stack: Vec::new(),
+                code_editor: None,
             });
         };
 
@@ -202,6 +209,7 @@ impl EditorTab {
             eol,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            code_editor: None,
         })
     }
 
@@ -224,7 +232,21 @@ impl EditorTab {
             eol: Eol::Lf,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            code_editor: None,
         }
+    }
+
+    pub fn ensure_code_editor(&mut self, cx: &mut App) -> Entity<CodeEditor> {
+        if let Some(ed) = &self.code_editor {
+            return ed.clone();
+        }
+        let path = self.path.clone();
+        let lang = self.language.clone();
+        let eol = self.eol;
+        let lines = self.lines.clone();
+        let ed = cx.new(|cx| CodeEditor::new(path, lang, eol, lines, cx));
+        self.code_editor = Some(ed.clone());
+        ed
     }
 
     pub fn text_value(&self) -> String {

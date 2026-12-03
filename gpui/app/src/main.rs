@@ -2,25 +2,35 @@
 
 mod actions;
 mod assets;
+mod code_editor;
 mod editor;
 mod panels;
+mod settings_window;
 mod shell;
 mod state;
 mod style;
 mod text_input;
 
 use gpui::{
-    prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+    prelude::*, px, size, App, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions,
 };
 
-use crate::{assets::Assets, shell::MorselApp};
+use crate::{
+    assets::Assets,
+    shell::MorselApp,
+    state::{GlobalSettings, SettingsStore},
+};
 
 fn main() {
     env_logger::init();
     gpui_platform::application()
         .with_assets(Assets)
         .run(|cx: &mut App| {
+            let store = cx.new(|_| SettingsStore::load());
+            cx.set_global(GlobalSettings(store));
+
             actions::bind_keys(cx);
+            code_editor::bind_keys(cx);
             text_input::bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
@@ -34,7 +44,10 @@ fn main() {
                 ..Default::default()
             };
             let _ = cx.open_window(options, |window, cx| {
-                cx.new(|cx| MorselApp::new(window, cx))
+                let app = cx.new(|cx| MorselApp::new(window, cx));
+                let fh = app.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                app
             });
             cx.activate(true);
         });
