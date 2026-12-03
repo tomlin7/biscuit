@@ -203,9 +203,11 @@ impl AppSettings {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RecentHistory {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    pub recent_commands: Vec<String>,
 }
 
 impl RecentHistory {
@@ -242,6 +244,32 @@ impl RecentHistory {
         self.files.truncate(15);
         self.save();
     }
+
+    pub fn push_command(&mut self, title: &str) {
+        let s = title.to_string();
+        self.recent_commands.retain(|c| c != &s);
+        self.recent_commands.insert(0, s);
+        self.recent_commands.truncate(8);
+        self.save();
+    }
+}
+
+pub fn fuzzy_match(text: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let t = text.to_lowercase();
+    if t.contains(&q) {
+        return true;
+    }
+    let mut t_chars = t.chars();
+    for qc in q.chars().filter(|c| !c.is_whitespace()) {
+        if !t_chars.any(|tc| tc == qc) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Clone, Debug)]
