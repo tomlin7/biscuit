@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::editor::{highlight_line, Eol};
 use crate::state::{global_settings, scan_outline};
-use crate::style::theme;
+use crate::style::{mono_font, theme};
 
 actions!(
     code_editor,
@@ -922,7 +922,7 @@ impl Element for CodeLineElement {
             .cloned()
             .unwrap_or_default();
         let spans = highlight_line(&line_text, &ed.language);
-        let base_font = window.text_style().font();
+        let base_font = mono_font();
 
         let (display, runs): (SharedString, Vec<TextRun>) = if line_text.is_empty() {
             (
@@ -1223,6 +1223,7 @@ impl Render for CodeEditor {
                                                     .w(px(48.0))
                                                     .pr(px(12.0))
                                                     .text_right()
+                                                    .font_family(mono_font().family)
                                                     .text_size(px(12.0))
                                                     .text_color(if is_cur {
                                                         rgba(t.fg)
