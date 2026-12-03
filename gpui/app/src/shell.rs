@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     div, prelude::*, px, rgba, uniform_list, AnyElement, App, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, SharedString, Subscription, Window, WindowBackgroundAppearance, WindowControlArea,
+    FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowControlArea,
 };
 
 use crate::actions::*;
@@ -23,7 +24,7 @@ use crate::terminal::PtyTerminal;
 use crate::settings_window::open_settings_window;
 use crate::state::{
     build_tree_rows, collect_all_workspace_files, default_extensions, file_icon_badge,
-    git_branch_and_status, git_status_map, global_settings, now_hms, scan_outline,
+    fuzzy_match, git_branch_and_status, git_status_map, global_settings, now_hms, scan_outline,
     scan_problems_for_file, search_workspace, BackdropMode, BottomTab, ExtensionEntry,
     GlobalSettings, LogEntry, NotificationItem, PaletteMode, ProblemItem, ProblemSeverity,
     RecentHistory, ResizeTarget, ScmEntry, SearchHit, SidebarMode, TreeRow,
@@ -146,6 +147,8 @@ pub struct MorselApp {
     // Modals & Popovers
     pub palette_mode: Option<PaletteMode>,
     pub palette_input: Entity<TextInput>,
+    pub palette_index: usize,
+    pub palette_scroll: UniformListScrollHandle,
     pub shortcuts_open: bool,
     pub notifications_open: bool,
     pub notifications: Vec<NotificationItem>,
@@ -211,8 +214,9 @@ impl MorselApp {
         subs.push(cx.subscribe(&ai_input, |this, _, _: &InputEnter, cx| {
             this.submit_ai_prompt(cx);
         }));
-        subs.push(cx.subscribe(&palette_input, |this, _, _: &InputEnter, cx| {
-            this.confirm_palette_first(cx);
+        subs.push(cx.subscribe(&palette_input, |this, _, _: &InputChanged, cx| {
+            this.palette_index = 0;
+            cx.notify();
         }));
 
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -283,6 +287,8 @@ impl MorselApp {
             extensions: default_extensions(),
             palette_mode: None,
             palette_input,
+            palette_index: 0,
+            palette_scroll: UniformListScrollHandle::new(),
             shortcuts_open: false,
             notifications_open: false,
             notifications: vec![NotificationItem {
@@ -923,39 +929,80 @@ impl MorselApp {
 
     fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_mode = Some(mode);
+        self.palette_index = 0;
         self.palette_input.update(cx, |ti, cx| ti.set_text("", false, cx));
         self.palette_input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    fn confirm_palette_first(&mut self, cx: &mut Context<Self>) {
+    fn filtered_palette_commands(&self, cx: &App) -> Vec<&'static PaletteCommand> {
+        let q = self.palette_input.read(cx).text().trim().to_string();
+        if q.is_empty() {
+            let mut ordered: Vec<&'static PaletteCommand> = Vec::new();
+            for recent_title in &self.history.recent_commands {
+                if let Some(cmd) = PALETTE_COMMANDS.iter().find(|c| c.title == recent_title) {
+                    ordered.push(cmd);
+                }
+            }
+            for cmd in PALETTE_COMMANDS {
+                if !ordered.iter().any(|c| c.title == cmd.title) {
+                    ordered.push(cmd);
+                }
+            }
+            ordered
+        } else {
+            PALETTE_COMMANDS
+                .iter()
+                .filter(|c| fuzzy_match(c.title, &q) || fuzzy_match(c.category, &q))
+                .collect()
+        }
+    }
+
+    fn filtered_palette_files(&self, cx: &App) -> Vec<PathBuf> {
+        let q = self.palette_input.read(cx).text().trim().to_string();
+        let hide = global_settings(cx).hide_dotfiles;
+        let files = collect_all_workspace_files(&self.roots, hide);
+        files
+            .into_iter()
+            .filter(|p| fuzzy_match(&p.to_string_lossy(), &q))
+            .take(100)
+            .collect()
+    }
+
+    fn confirm_palette_at(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mode) = self.palette_mode else {
             return;
         };
-        let q = self.palette_input.read(cx).text().trim().to_string();
         match mode {
             PaletteMode::GoToLine => {
+                let q = self.palette_input.read(cx).text().trim().to_string();
                 if let Ok(line) = q.parse::<usize>() {
                     if let Some(ed) = self.active_code_editor() {
                         ed.update(cx, |e, cx| e.jump_to(line, 1, cx));
+                        let fh = ed.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                     }
                 }
                 self.palette_mode = None;
             }
             PaletteMode::GoToFile => {
-                let hide = global_settings(cx).hide_dotfiles;
-                let files = collect_all_workspace_files(&self.roots, hide);
-                let q_low = q.to_lowercase();
-                if let Some(found) = files
-                    .into_iter()
-                    .find(|p| p.to_string_lossy().to_lowercase().contains(&q_low))
-                {
-                    self.open_file_at(&found, None, None, None, cx);
+                let files = self.filtered_palette_files(cx);
+                if let Some(found) = files.get(idx).cloned() {
+                    self.palette_mode = None;
+                    self.open_file_at(&found, None, None, Some(window), cx);
+                } else {
+                    self.palette_mode = None;
                 }
-                self.palette_mode = None;
             }
             PaletteMode::Commands => {
-                self.palette_mode = None;
+                let cmds = self.filtered_palette_commands(cx);
+                if let Some(cmd) = cmds.get(idx).copied() {
+                    self.history.push_command(cmd.title);
+                    self.palette_mode = None;
+                    (cmd.action)(self, window, cx);
+                } else {
+                    self.palette_mode = None;
+                }
             }
         }
         cx.notify();
@@ -3258,115 +3305,246 @@ impl MorselApp {
 
     fn render_palette_modal(&self, mode: PaletteMode, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let q = self.palette_input.read(cx).text().to_lowercase();
+        let item_count = match mode {
+            PaletteMode::Commands => self.filtered_palette_commands(cx).len(),
+            PaletteMode::GoToFile => self.filtered_palette_files(cx).len(),
+            PaletteMode::GoToLine => 1,
+        };
+        let selected = self.palette_index.min(item_count.saturating_sub(1));
 
-        let items: Vec<AnyElement> = match mode {
-            PaletteMode::Commands => PALETTE_COMMANDS
-                .iter()
-                .filter(|c| {
-                    q.is_empty()
-                        || c.title.to_lowercase().contains(&q)
-                        || c.category.to_lowercase().contains(&q)
-                })
-                .take(14)
-                .enumerate()
-                .map(|(i, cmd)| {
-                    let act = cmd.action;
+        let kbd_pills = |shortcut: &str| -> AnyElement {
+            let parts: Vec<&str> = shortcut.split('+').collect();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .children(parts.into_iter().map(|k| {
                     div()
-                        .id(SharedString::from(format!("pal-cmd-{i}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(t.bg_hover)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.palette_mode = None;
-                            act(this, window, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgba(t.accent))
-                                        .child(cmd.category),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .text_color(rgba(t.fg))
-                                        .child(cmd.title),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgba(t.fg_dim))
-                                .child(cmd.shortcut),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
-            PaletteMode::GoToFile => {
-                let hide = global_settings(cx).hide_dotfiles;
-                let files = collect_all_workspace_files(&self.roots, hide);
-                files
-                    .into_iter()
-                    .filter(|p| q.is_empty() || p.to_string_lossy().to_lowercase().contains(&q))
-                    .take(15)
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let p_click = p.clone();
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let full = p.to_string_lossy().to_string();
-                        div()
-                            .id(SharedString::from(format!("pal-file-{i}")))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(t.bg_hover)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.palette_mode = None;
-                                this.open_file_at(&p_click, None, None, Some(window), cx);
-                            }))
-                            .child(div().text_size(px(13.0)).text_color(rgba(t.fg)).child(name))
-                            .child(div().text_size(px(11.5)).text_color(rgba(t.fg_dim)).child(full))
-                            .into_any_element()
-                    })
-                    .collect()
-            }
-            PaletteMode::GoToLine => vec![div()
-                .px(px(12.0))
-                .py(px(8.0))
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(rgba(t.bg_hover))
+                        .border_1()
+                        .border_color(rgba(t.border_subtle))
+                        .text_size(px(10.5))
+                        .text_color(rgba(t.fg_muted))
+                        .child(k.to_string())
+                }))
+                .into_any_element()
+        };
+
+        let list_body: AnyElement = if item_count == 0 {
+            div()
+                .h(px(120.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_size(px(12.5))
-                .text_color(rgba(t.fg_muted))
-                .child("Enter line number")
-                .into_any_element()],
+                .text_color(rgba(t.fg_dim))
+                .child(match mode {
+                    PaletteMode::Commands => "No matching commands",
+                    PaletteMode::GoToFile => "No matching files",
+                    PaletteMode::GoToLine => "Enter line number",
+                })
+                .into_any_element()
+        } else {
+            div()
+                .h(px((item_count as f32 * 34.0).min(340.0)))
+                .p(px(6.0))
+                .child(
+                    uniform_list(
+                        "pal-list",
+                        item_count,
+                        cx.processor(move |this, range: Range<usize>, _window, cx| {
+                            let t = theme();
+                            match mode {
+                                PaletteMode::Commands => {
+                                    let cmds = this.filtered_palette_commands(cx);
+                                    range
+                                        .filter_map(|i| cmds.get(i).copied().map(|c| (i, c)))
+                                        .map(|(i, cmd)| {
+                                            let active = i == selected;
+                                            div()
+                                                .id(i)
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .h(px(34.0))
+                                                .px(px(10.0))
+                                                .rounded(px(CONTROL_RADIUS))
+                                                .bg(if active {
+                                                    rgba(t.bg_active)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgba(t.bg_hover)))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.confirm_palette_at(i, window, cx);
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_baseline()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgba(t.fg_dim))
+                                                                .child(cmd.category),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.0))
+                                                                .text_color(rgba(t.fg))
+                                                                .child(cmd.title),
+                                                        ),
+                                                )
+                                                .children(if !cmd.shortcut.is_empty() {
+                                                    Some(kbd_pills(cmd.shortcut))
+                                                } else {
+                                                    None
+                                                })
+                                        })
+                                        .collect()
+                                }
+                                PaletteMode::GoToFile => {
+                                    let files = this.filtered_palette_files(cx);
+                                    range
+                                        .filter_map(|i| files.get(i).cloned().map(|p| (i, p)))
+                                        .map(|(i, p)| {
+                                            let active = i == selected;
+                                            let name = p
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_default();
+                                            let rel = this
+                                                .roots
+                                                .iter()
+                                                .find_map(|r| p.strip_prefix(r).ok())
+                                                .map(|rp| rp.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| {
+                                                    p.to_string_lossy().to_string()
+                                                });
+                                            let (badge, badge_color) = file_icon_badge(&p);
+                                            div()
+                                                .id(i)
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .h(px(34.0))
+                                                .px(px(10.0))
+                                                .rounded(px(CONTROL_RADIUS))
+                                                .bg(if active {
+                                                    rgba(t.bg_active)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgba(t.bg_hover)))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.confirm_palette_at(i, window, cx);
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .w(px(18.0))
+                                                                .h(px(15.0))
+                                                                .rounded(px(3.0))
+                                                                .bg(rgba(
+                                                                    (badge_color & 0xffffff00)
+                                                                        | 0x26,
+                                                                ))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .text_size(px(9.0))
+                                                                .text_color(rgba(badge_color))
+                                                                .child(badge),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.0))
+                                                                .text_color(rgba(t.fg))
+                                                                .child(name),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgba(t.fg_dim))
+                                                        .child(rel),
+                                                )
+                                        })
+                                        .collect()
+                                }
+                                PaletteMode::GoToLine => vec![div()
+                                    .id(0)
+                                    .h(px(34.0))
+                                    .px(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .text_color(rgba(t.fg_muted))
+                                    .child("Type a line number and press Enter to jump")],
+                            }
+                        }),
+                    )
+                    .track_scroll(&self.palette_scroll)
+                    .h_full(),
+                )
+                .into_any_element()
         };
 
         div()
             .id("palette-overlay")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000080))
+            .bg(rgba(0x00000070))
             .flex()
             .justify_center()
-            .pt(px(64.0))
+            .pt(px(88.0))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let count = match mode {
+                    PaletteMode::Commands => this.filtered_palette_commands(cx).len(),
+                    PaletteMode::GoToFile => this.filtered_palette_files(cx).len(),
+                    PaletteMode::GoToLine => 1,
+                };
+                match event.keystroke.key.as_str() {
+                    "down" => {
+                        if count > 0 {
+                            this.palette_index = (this.palette_index + 1).min(count - 1);
+                            this.palette_scroll
+                                .scroll_to_item(this.palette_index, ScrollStrategy::Nearest);
+                            cx.notify();
+                        }
+                    }
+                    "up" => {
+                        this.palette_index = this.palette_index.saturating_sub(1);
+                        this.palette_scroll
+                            .scroll_to_item(this.palette_index, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                    "enter" => {
+                        let idx = this.palette_index.min(count.saturating_sub(1));
+                        this.confirm_palette_at(idx, window, cx);
+                    }
+                    "escape" => {
+                        this.palette_mode = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.palette_mode = None;
                 cx.notify();
@@ -3374,34 +3552,44 @@ impl MorselApp {
             .child(
                 div()
                     .id("palette-card")
-                    .w(px(540.0))
-                    .max_h(px(420.0))
-                    .p(px(10.0))
+                    .w(px(600.0))
                     .rounded(px(12.0))
                     .bg(rgba(t.bg_island))
                     .border_1()
                     .border_color(rgba(t.border))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
                     .on_click(|_, _, _| {})
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgba(t.bg_input))
-                            .border_1()
-                            .border_color(rgba(t.accent))
-                            .child(self.palette_input.clone()),
+                            .h(px(46.0))
+                            .px(px(14.0))
+                            .border_b_1()
+                            .border_color(rgba(t.border_subtle))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(icon("search", 15.0, rgba(t.fg_dim).into()))
+                            .child(div().flex_1().child(self.palette_input.clone())),
                     )
+                    .child(list_body)
                     .child(
                         div()
-                            .id("pal-list")
+                            .h(px(30.0))
+                            .px(px(14.0))
+                            .border_t_1()
+                            .border_color(rgba(t.border_subtle))
                             .flex()
-                            .flex_col()
-                            .overflow_y_scroll()
-                            .children(items),
+                            .flex_row()
+                            .items_center()
+                            .gap(px(14.0))
+                            .text_size(px(11.0))
+                            .text_color(rgba(t.fg_dim))
+                            .child("↑↓ navigate")
+                            .child("↵ run")
+                            .child("Esc close"),
                     ),
             )
             .into_any_element()
