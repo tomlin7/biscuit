@@ -4,9 +4,37 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gpui::{App, Entity, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::style::ThemeKind;
+use crate::style::{set_theme, ThemeKind};
+
+pub struct SettingsStore {
+    pub settings: AppSettings,
+}
+
+impl SettingsStore {
+    pub fn load() -> Self {
+        let settings = AppSettings::load();
+        set_theme(settings.theme);
+        Self { settings }
+    }
+
+    pub fn update(&mut self, f: impl FnOnce(&mut AppSettings)) {
+        f(&mut self.settings);
+        set_theme(self.settings.theme);
+        self.settings.save();
+    }
+}
+
+#[derive(Clone)]
+pub struct GlobalSettings(pub Entity<SettingsStore>);
+
+impl Global for GlobalSettings {}
+
+pub fn global_settings(cx: &App) -> AppSettings {
+    cx.global::<GlobalSettings>().0.read(cx).settings.clone()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarMode {
