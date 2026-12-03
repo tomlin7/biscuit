@@ -9,6 +9,7 @@ mod settings_window;
 mod shell;
 mod state;
 mod style;
+mod terminal;
 mod text_input;
 
 use gpui::{

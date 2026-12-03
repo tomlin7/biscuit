@@ -18,7 +18,8 @@ use crate::editor::{
     render_csv_view, render_diff_view, render_hex_view, render_image_view,
     render_markdown_preview, render_welcome_view, EditorTab, TabKind,
 };
-use crate::panels::{query_ai, run_shell_command, AiMessage, AiRole, DebugState, TerminalSession};
+use crate::panels::{query_ai, AiMessage, AiRole, DebugState};
+use crate::terminal::PtyTerminal;
 use crate::settings_window::open_settings_window;
 use crate::state::{
     build_tree_rows, collect_all_workspace_files, default_extensions, file_icon_badge,
@@ -28,8 +29,7 @@ use crate::state::{
     ScmEntry, SearchHit, SidebarMode, TreeRow,
 };
 use crate::style::{
-    icon, icon_button, island, mono_font, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT,
-    TITLEBAR_HEIGHT,
+    icon, icon_button, island, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::text_input::{Changed as InputChanged, Enter as InputEnter, TextInput};
 
@@ -118,9 +118,8 @@ pub struct MorselApp {
     pub scm_commit_input: Entity<TextInput>,
 
     // Terminal, Problems, Logs
-    pub terminals: Vec<TerminalSession>,
+    pub terminals: Vec<Entity<PtyTerminal>>,
     pub active_terminal: usize,
-    pub terminal_input: Entity<TextInput>,
     pub problems: Vec<ProblemItem>,
     pub logs: Vec<LogEntry>,
 
@@ -162,7 +161,6 @@ impl MorselApp {
         let search_input = cx.new(|cx| TextInput::new("Search...", cx));
         let search_replace_input = cx.new(|cx| TextInput::new("Replace...", cx));
         let scm_commit_input = cx.new(|cx| TextInput::new("Message...", cx));
-        let terminal_input = cx.new(|cx| TextInput::new("Command or # prompt...", cx));
         let ai_input = cx.new(|cx| TextInput::new("Ask AI...", cx));
         let palette_input = cx.new(|cx| TextInput::new("Type to search...", cx));
 
@@ -200,9 +198,6 @@ impl MorselApp {
         subs.push(cx.subscribe(&search_input, |this, _, _: &InputEnter, cx| {
             this.run_workspace_search(cx);
         }));
-        subs.push(cx.subscribe(&terminal_input, |this, _, _: &InputEnter, cx| {
-            this.submit_terminal_command(cx);
-        }));
         subs.push(cx.subscribe(&ai_input, |this, _, _: &InputEnter, cx| {
             this.submit_ai_prompt(cx);
         }));
@@ -211,7 +206,7 @@ impl MorselApp {
         }));
 
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let term = TerminalSession::new(1, "powershell", cwd);
+        let term = cx.new(|cx| PtyTerminal::new(1, "powershell", cwd, cx));
 
         let mut app = Self {
             focus_handle: cx.focus_handle(),
@@ -257,7 +252,6 @@ impl MorselApp {
             scm_commit_input,
             terminals: vec![term],
             active_terminal: 0,
-            terminal_input,
             problems: Vec::new(),
             logs: vec![LogEntry {
                 timestamp: now_hms(),
@@ -361,8 +355,9 @@ impl MorselApp {
         self.history.push_folder(&path);
         self.rebuild_tree_with_cx(cx);
         self.refresh_scm();
-        if let Some(t) = self.terminals.get_mut(self.active_terminal) {
-            t.cwd = path.clone();
+        if let Some(t) = self.terminals.get(self.active_terminal).cloned() {
+            let p = path.clone();
+            t.update(cx, |term, _| term.cwd = p);
         }
         self.push_log("workspace", format!("Opened {}", path.display()));
         cx.notify();
@@ -801,53 +796,11 @@ impl MorselApp {
         cx.notify();
     }
 
-    fn submit_terminal_command(&mut self, cx: &mut Context<Self>) {
-        let cmd = self.terminal_input.read(cx).text().to_string();
-        self.terminal_input.update(cx, |ti, cx| ti.set_text("", false, cx));
-        if cmd.trim().is_empty() {
-            return;
-        }
-        if let Some(prompt) = cmd.trim().strip_prefix('#') {
-            self.ai_open = true;
-            self.run_ai_with_prompt(prompt.trim().to_string(), cx);
-            return;
-        }
-        self.execute_in_active_terminal(cmd, cx);
-    }
-
     fn execute_in_active_terminal(&mut self, cmd: String, cx: &mut Context<Self>) {
-        let term_idx = self.active_terminal;
-        let Some(term) = self.terminals.get_mut(term_idx) else {
-            return;
-        };
-        term.lines.push(format!("$ {}", cmd.trim()));
-        term.busy = true;
-        let shell = term.shell.clone();
-        let cwd = term.cwd.clone();
+        if let Some(term) = self.terminals.get(self.active_terminal) {
+            term.read(cx).write_command(&cmd);
+        }
         cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let (out_lines, new_cwd, clear) = run_shell_command(&shell, &cwd, &cmd);
-            let _ = this.update(cx, |app, cx| {
-                if let Some(t) = app.terminals.get_mut(term_idx) {
-                    if clear {
-                        t.lines.clear();
-                    } else {
-                        t.lines.extend(out_lines);
-                        if let Some(nc) = new_cwd {
-                            t.cwd = nc;
-                        }
-                        if t.lines.len() > 600 {
-                            let drain = t.lines.len() - 600;
-                            t.lines.drain(0..drain);
-                        }
-                    }
-                    t.busy = false;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn submit_ai_prompt(&mut self, cx: &mut Context<Self>) {
@@ -975,6 +928,10 @@ impl MorselApp {
             }
             ResizeTarget::BottomPanel => {
                 self.bottom_height = (start_val - (my - start_pos)).clamp(120.0, 460.0);
+                let rows = ((self.bottom_height - 70.0) / 17.0).max(4.0) as u16;
+                if let Some(term) = self.terminals.get(self.active_terminal).cloned() {
+                    term.update(cx, |t, _| t.resize_pty(rows, 100));
+                }
             }
             ResizeTarget::SplitRatio => {
                 let win_w: f32 = window.bounds().size.width.into();
@@ -2501,8 +2458,10 @@ impl MorselApp {
                     .enumerate()
                     .map(|(idx, term)| {
                         let active = idx == self.active_terminal;
+                        let title = term.read(cx).title.clone();
+                        let tid = term.read(cx).id;
                         div()
-                            .id(SharedString::from(format!("ttab-{}", term.id)))
+                            .id(SharedString::from(format!("ttab-{tid}")))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -2518,18 +2477,23 @@ impl MorselApp {
                             .text_size(px(11.5))
                             .text_color(if active { rgba(t.fg) } else { rgba(t.fg_muted) })
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.active_terminal = idx;
+                                if let Some(tm) = this.terminals.get(idx) {
+                                    let fh = tm.read(cx).focus_handle.clone();
+                                    window.focus(&fh, cx);
+                                }
                                 cx.notify();
                             }))
-                            .child(term.title.clone())
+                            .child(title)
                             .children(if self.terminals.len() > 1 {
                                 Some(
                                     div()
-                                        .id(SharedString::from(format!("tclose-{}", term.id)))
+                                        .id(SharedString::from(format!("tclose-{tid}")))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this.terminals.len() > 1 {
-                                                this.terminals.remove(idx);
+                                                let removed = this.terminals.remove(idx);
+                                                removed.update(cx, |tm, _| tm.kill());
                                                 this.active_terminal = this
                                                     .active_terminal
                                                     .min(this.terminals.len() - 1);
@@ -2545,11 +2509,12 @@ impl MorselApp {
                     })
                     .collect();
 
-                let line_count = self
+                let active_term = self
                     .terminals
                     .get(self.active_terminal)
-                    .map(|t| t.lines.len())
-                    .unwrap_or(0);
+                    .cloned()
+                    .map(|tm| tm.into_any_element())
+                    .unwrap_or_else(|| div().flex_1().into_any_element());
 
                 div()
                     .flex()
@@ -2568,52 +2533,7 @@ impl MorselApp {
                             .border_color(rgba(t.border_subtle))
                             .children(term_tabs),
                     )
-                    .child(
-                        div().flex_1().min_h_0().px(px(10.0)).py(px(6.0)).child(
-                            uniform_list(
-                                "term-lines",
-                                line_count,
-                                cx.processor(|this, range: Range<usize>, _window, _cx| {
-                                    let t = theme();
-                                    let lines = this
-                                        .terminals
-                                        .get(this.active_terminal)
-                                        .map(|term| &term.lines);
-                                    range
-                                        .filter_map(|i| lines.and_then(|ls| ls.get(i)).cloned())
-                                        .map(|l| {
-                                            div()
-                                                .h(px(18.0))
-                                                .font_family(mono_font().family)
-                                                .text_size(px(12.5))
-                                                .text_color(if l.starts_with("$ ") {
-                                                    rgba(t.accent)
-                                                } else if l.starts_with("[err]") {
-                                                    rgba(t.danger_fg)
-                                                } else {
-                                                    rgba(t.fg)
-                                                })
-                                                .child(l)
-                                        })
-                                        .collect()
-                                }),
-                            )
-                            .h_full(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .border_t_1()
-                            .border_color(rgba(t.border_subtle))
-                            .child(div().text_size(px(12.5)).text_color(rgba(t.accent)).child("$"))
-                            .child(div().flex_1().child(self.terminal_input.clone())),
-                    )
+                    .child(active_term)
                     .into_any_element()
             }
             BottomTab::Problems => {
@@ -2787,21 +2707,31 @@ impl MorselApp {
                             .gap(px(2.0))
                             .child(
                                 icon_button("bot-new-ps", "plus", false, 14.0).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                    cx.listener(|this, _, window, cx| {
                                         let id = this.alloc_id();
                                         let cwd = this
                                             .roots
                                             .first()
                                             .cloned()
                                             .unwrap_or_else(|| PathBuf::from("."));
-                                        this.terminals.push(TerminalSession::new(
-                                            id,
-                                            "powershell",
-                                            cwd,
-                                        ));
+                                        let tm = cx.new(|cx| PtyTerminal::new(id, "powershell", cwd, cx));
+                                        let fh = tm.read(cx).focus_handle.clone();
+                                        this.terminals.push(tm);
                                         this.active_terminal = this.terminals.len() - 1;
                                         this.bottom_tab = BottomTab::Terminal;
+                                        window.focus(&fh, cx);
                                         cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                icon_button("bot-restart", "rotate-ccw", false, 14.0).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(term) =
+                                            this.terminals.get(this.active_terminal).cloned()
+                                        {
+                                            term.update(cx, |t, cx| t.restart(cx));
+                                        }
                                     }),
                                 ),
                             )
@@ -2811,9 +2741,9 @@ impl MorselApp {
                                         match this.bottom_tab {
                                             BottomTab::Terminal => {
                                                 if let Some(term) =
-                                                    this.terminals.get_mut(this.active_terminal)
+                                                    this.terminals.get(this.active_terminal).cloned()
                                                 {
-                                                    term.lines.clear();
+                                                    term.update(cx, |t, cx| t.clear(cx));
                                                 }
                                             }
                                             BottomTab::Logs => this.logs.clear(),

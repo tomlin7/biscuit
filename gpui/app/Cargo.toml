@@ -19,4 +19,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 ureq = "2"
+portable-pty = "0.9"
+vt100 = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
