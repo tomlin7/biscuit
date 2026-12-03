@@ -5,7 +5,19 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::{div, prelude::*, px, rgba, svg, Div, Hsla, SharedString};
+use gpui::{div, font, prelude::*, px, rgba, svg, Div, Font, FontFallbacks, Hsla, SharedString};
+
+pub fn mono_font() -> Font {
+    let mut f = font("Cascadia Code");
+    f.fallbacks = Some(FontFallbacks::from_fonts(vec![
+        "Cascadia Mono".into(),
+        "JetBrains Mono".into(),
+        "Consolas".into(),
+        "Menlo".into(),
+        "monospace".into(),
+    ]));
+    f
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -28,7 +28,8 @@ use crate::state::{
     ScmEntry, SearchHit, SidebarMode, TreeRow,
 };
 use crate::style::{
-    icon, icon_button, island, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
+    icon, icon_button, island, mono_font, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT,
+    TITLEBAR_HEIGHT,
 };
 use crate::text_input::{Changed as InputChanged, Enter as InputEnter, TextInput};
 
@@ -2583,6 +2584,7 @@ impl MorselApp {
                                         .map(|l| {
                                             div()
                                                 .h(px(18.0))
+                                                .font_family(mono_font().family)
                                                 .text_size(px(12.5))
                                                 .text_color(if l.starts_with("$ ") {
                                                     rgba(t.accent)
