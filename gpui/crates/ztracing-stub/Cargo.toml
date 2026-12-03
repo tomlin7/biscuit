@@ -1,0 +1,18 @@
+[package]
+# Named `ztracing` so it can stand in for Zed's crate of that name, which is
+# GPL-3.0-or-later. gpui and sum_tree call it for profiling spans that only
+# exist when Zed builds with `--cfg ztracing`; this crate keeps those call
+# sites compiling and turns them into nothing. patches/gpui-ztracing-stub.patch
+# points the vendored Zed workspace here.
+name = "ztracing"
+description = "No-op stand-in for Zed's ztracing profiling macros"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Already in the graph through gpui; `Level` and `field` are tracing's own
+# types, so code written against the real crate keeps type-checking.
+tracing = "0.1"
+ztracing-stub-macro = { path = "macro" }

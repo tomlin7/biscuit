@@ -1,0 +1,319 @@
+diff --git a/crates/gpui/src/elements/surface.rs b/crates/gpui/src/elements/surface.rs
+index ac1c247b47..da8b7493f5 100644
+--- a/crates/gpui/src/elements/surface.rs
++++ b/crates/gpui/src/elements/surface.rs
+@@ -97,8 +97,10 @@ impl Element for Surface {
+             SurfaceSource::Surface(surface) => {
+                 let size = crate::size(surface.get_width().into(), surface.get_height().into());
+                 let new_bounds = self.object_fit.get_bounds(bounds, size);
+-                // TODO: Add support for corner_radii
+-                window.paint_surface(new_bounds, surface.clone());
++                let mut style = Style::default();
++                style.refine(&self.style);
++                let corner_radii = style.corner_radii.to_pixels(window.rem_size());
++                window.paint_rounded_surface(new_bounds, corner_radii, surface.clone());
+             }
+             #[allow(unreachable_patterns)]
+             _ => {}
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index ea0f5d7e31..a094b5b177 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -769,6 +769,7 @@ pub struct PaintSurface {
+     pub order: DrawOrder,
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
++    pub corner_radii: Corners<ScaledPixels>,
+     #[cfg(target_os = "macos")]
+     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 048482526f..d3c98b2900 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -4598,16 +4598,35 @@ impl Window {
+     /// This method should only be called as part of the paint phase of element drawing.
+     #[cfg(target_os = "macos")]
+     pub fn paint_surface(&mut self, bounds: Bounds<Pixels>, image_buffer: CVPixelBuffer) {
++        self.paint_rounded_surface(bounds, Corners::default(), image_buffer);
++    }
++
++    /// Paint a surface into the scene for the next frame at the current z-index,
++    /// clipped to rounded corners.
++    ///
++    /// The surface can be NV12 video (`420YpCbCr8BiPlanarFullRange`) or
++    /// 32-bit BGRA, such as frames rendered by an off-screen browser.
++    ///
++    /// This method should only be called as part of the paint phase of element rendering.
++    #[cfg(target_os = "macos")]
++    pub fn paint_rounded_surface(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        image_buffer: CVPixelBuffer,
++    ) {
+         use crate::PaintSurface;
+ 
+         self.invalidator.debug_assert_paint();
+ 
++        let scale_factor = self.scale_factor();
+         let bounds = self.snap_bounds(bounds);
+         let content_mask = self.snapped_content_mask();
+         self.next_frame.scene.insert_primitive(PaintSurface {
+             order: 0,
+             bounds,
+             content_mask,
++            corner_radii: corner_radii.scale(scale_factor),
+             image_buffer,
+         });
+     }
+diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
+index 112717b234..206406ba70 100644
+--- a/crates/gpui_apple/src/metal_renderer.rs
++++ b/crates/gpui_apple/src/metal_renderer.rs
+@@ -7,16 +7,17 @@ use cocoa::{
+     quartzcore::AutoresizingMask,
+ };
+ use gpui::{
+-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, PaintSurface, Path, Point,
+-    PrimitiveBatch, ScaledPixels, Scene, Size, point, size,
++    AtlasTextureId, Background, Bounds, ContentMask, Corners, DevicePixels, PaintSurface, Path,
++    Point, PrimitiveBatch, ScaledPixels, Scene, Size, point, size,
+ };
+ #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+ use image::RgbaImage;
+ 
+ use core_foundation::base::TCFType;
+ use core_video::{
+-    metal_texture::CVMetalTextureGetTexture, metal_texture_cache::CVMetalTextureCache,
+-    pixel_buffer::kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
++    metal_texture::{CVMetalTexture, CVMetalTextureGetTexture},
++    metal_texture_cache::CVMetalTextureCache,
++    pixel_buffer::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange},
+ };
+ use foreign_types::{ForeignType, ForeignTypeRef};
+ use metal::{
+@@ -126,11 +127,17 @@ pub struct MetalRenderer {
+     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
+     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
+     surfaces_pipeline_state: metal::RenderPipelineState,
++    bgra_surfaces_pipeline_state: metal::RenderPipelineState,
+     unit_vertices: metal::Buffer,
+     #[allow(clippy::arc_with_non_send_sync)]
+     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+     sprite_atlas: Arc<MetalAtlas>,
+     core_video_texture_cache: core_video::metal_texture_cache::CVMetalTextureCache,
++    // Released, and the cache flushed, once the GPU has finished the frame.
++    // Until then the cache keeps the surfaces' IOSurfaces marked in use, and
++    // producers that recycle a fixed pool of them (CEF does, and allocates new
++    // ones on every resize) run dry and stop delivering frames.
++    surface_textures: Vec<CVMetalTexture>,
+     path_intermediate_texture: Option<metal::Texture>,
+     path_intermediate_msaa_texture: Option<metal::Texture>,
+     path_sample_count: u32,
+@@ -323,6 +330,14 @@ impl MetalRenderer {
+             "surface_fragment",
+             MTLPixelFormat::BGRA8Unorm,
+         );
++        let bgra_surfaces_pipeline_state = build_pipeline_state(
++            &device,
++            &library,
++            "bgra_surfaces",
++            "surface_vertex",
++            "surface_bgra_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        );
+ 
+         let command_queue = device.new_command_queue();
+         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), is_apple_gpu));
+@@ -345,10 +360,12 @@ impl MetalRenderer {
+             monochrome_sprites_pipeline_state,
+             polychrome_sprites_pipeline_state,
+             surfaces_pipeline_state,
++            bgra_surfaces_pipeline_state,
+             unit_vertices,
+             instance_buffer_pool,
+             sprite_atlas,
+             core_video_texture_cache,
++            surface_textures: Vec::new(),
+             path_intermediate_texture: None,
+             path_intermediate_msaa_texture: None,
+             path_sample_count: PATH_SAMPLE_COUNT,
+@@ -520,10 +537,14 @@ impl MetalRenderer {
+ 
+         let instance_buffer_pool = self.instance_buffer_pool.clone();
+         let instance_buffer = Cell::new(Some(writer.finish()));
++        let surface_textures = Cell::new(Some(mem::take(&mut self.surface_textures)));
++        let texture_cache = self.core_video_texture_cache.clone();
+         let block = ConcreteBlock::new(move |_| {
+             if let Some(instance_buffer) = instance_buffer.take() {
+                 instance_buffer_pool.lock().release(instance_buffer);
+             }
++            drop(surface_textures.take());
++            texture_cache.flush(0);
+         });
+         let block = block.copy();
+         command_buffer.add_completed_handler(&block);
+@@ -1127,7 +1148,6 @@ impl MetalRenderer {
+             return;
+         }
+ 
+-        command_encoder.set_render_pipeline_state(&self.surfaces_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             SurfaceInputIndex::Vertices as u64,
+             Some(&self.unit_vertices),
+@@ -1138,6 +1158,13 @@ impl MetalRenderer {
+             Some(&instance_bindings.surfaces.buffer),
+             instance_bindings.surfaces.offset as u64,
+         );
++        // The fragment shaders read the bounds and corner radii to round the
++        // surface's corners.
++        command_encoder.set_fragment_buffer(
++            SurfaceInputIndex::Surfaces as u64,
++            Some(&instance_bindings.surfaces.buffer),
++            instance_bindings.surfaces.offset as u64,
++        );
+         command_encoder.set_vertex_bytes(
+             SurfaceInputIndex::ViewportSize as u64,
+             mem::size_of_val(&viewport_size) as u64,
+@@ -1150,10 +1177,49 @@ impl MetalRenderer {
+                 DevicePixels::from(surface.image_buffer.get_height() as i32),
+             );
+ 
+-            assert_eq!(
+-                surface.image_buffer.get_pixel_format(),
+-                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+-            );
++            let pixel_format = surface.image_buffer.get_pixel_format();
++            if pixel_format == kCVPixelFormatType_32BGRA {
++                // A single BGRA plane, such as a frame from an off-screen browser.
++                let texture = match self.core_video_texture_cache.create_texture_from_image(
++                    surface.image_buffer.as_concrete_TypeRef(),
++                    None,
++                    MTLPixelFormat::BGRA8Unorm,
++                    surface.image_buffer.get_width(),
++                    surface.image_buffer.get_height(),
++                    0,
++                ) {
++                    Ok(texture) => texture,
++                    Err(status) => {
++                        log::error!("failed to create a texture for a BGRA surface: {status}");
++                        continue;
++                    }
++                };
++                command_encoder.set_render_pipeline_state(&self.bgra_surfaces_pipeline_state);
++                command_encoder.set_vertex_bytes(
++                    SurfaceInputIndex::TextureSize as u64,
++                    mem::size_of_val(&texture_size) as u64,
++                    &texture_size as *const Size<DevicePixels> as *const _,
++                );
++                command_encoder.set_fragment_texture(SurfaceInputIndex::YTexture as u64, unsafe {
++                    let texture = CVMetalTextureGetTexture(texture.as_concrete_TypeRef());
++                    Some(metal::TextureRef::from_ptr(texture as *mut _))
++                });
++                command_encoder.draw_primitives_instanced_base_instance(
++                    metal::MTLPrimitiveType::Triangle,
++                    0,
++                    6,
++                    1,
++                    (first_surface + index) as u64,
++                );
++                self.surface_textures.push(texture);
++                continue;
++            }
++
++            if pixel_format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
++                log::error!("unsupported surface pixel format {pixel_format:#x}");
++                continue;
++            }
++            command_encoder.set_render_pipeline_state(&self.surfaces_pipeline_state);
+ 
+             let y_texture = self
+                 .core_video_texture_cache
+@@ -1200,6 +1266,7 @@ impl MetalRenderer {
+                 1,
+                 (first_surface + index) as u64,
+             );
++            self.surface_textures.extend([y_texture, cb_cr_texture]);
+         }
+     }
+ }
+@@ -1398,6 +1465,7 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
+         surfaces: writer.write_iter(scene.surfaces.iter().map(|surface| SurfaceBounds {
+             bounds: surface.bounds,
+             content_mask: surface.content_mask,
++            corner_radii: surface.corner_radii,
+         }))?,
+     })
+ }
+@@ -1590,6 +1658,7 @@ pub struct PathSprite {
+ pub struct SurfaceBounds {
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
++    pub corner_radii: Corners<ScaledPixels>,
+ }
+ 
+ #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+diff --git a/crates/gpui_apple/src/shaders.metal b/crates/gpui_apple/src/shaders.metal
+index 2b52bb9ecc..fb3fb0e05b 100644
+--- a/crates/gpui_apple/src/shaders.metal
++++ b/crates/gpui_apple/src/shaders.metal
+@@ -850,14 +850,21 @@ fragment float4 path_sprite_fragment(
+ struct SurfaceVertexOutput {
+   float4 position [[position]];
+   float2 texture_position;
++  uint surface_id [[flat]];
+   float clip_distance [[clip_distance]][4];
+ };
+ 
+ struct SurfaceFragmentInput {
+   float4 position [[position]];
+   float2 texture_position;
++  uint surface_id [[flat]];
+ };
+ 
++// How much of a fragment lies inside the surface's rounded corners.
++float surface_coverage(float2 position, SurfaceBounds surface) {
++  return saturate(0.5 - quad_sdf(position, surface.bounds, surface.corner_radii));
++}
++
+ vertex SurfaceVertexOutput surface_vertex(
+     uint unit_vertex_id [[vertex_id]], uint surface_id [[instance_id]],
+     constant float2 *unit_vertices [[buffer(SurfaceInputIndex_Vertices)]],
+@@ -878,10 +885,13 @@ vertex SurfaceVertexOutput surface_vertex(
+   return SurfaceVertexOutput{
+       device_position,
+       texture_position,
++      surface_id,
+       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+ }
+ 
+ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
++                                 constant SurfaceBounds *surfaces
++                                 [[buffer(SurfaceInputIndex_Surfaces)]],
+                                  texture2d<float> y_texture
+                                  [[texture(SurfaceInputIndex_YTexture)]],
+                                  texture2d<float> cb_cr_texture
+@@ -896,7 +906,21 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
+       y_texture.sample(texture_sampler, input.texture_position).r,
+       cb_cr_texture.sample(texture_sampler, input.texture_position).rg, 1.0);
+ 
+-  return ycbcrToRGBTransform * ycbcr;
++  float4 color = ycbcrToRGBTransform * ycbcr;
++  color.a *= surface_coverage(input.position.xy, surfaces[input.surface_id]);
++  return color;
++}
++
++// A single-plane BGRA surface, such as a frame from an off-screen browser.
++fragment float4 surface_bgra_fragment(SurfaceFragmentInput input [[stage_in]],
++                                      constant SurfaceBounds *surfaces
++                                      [[buffer(SurfaceInputIndex_Surfaces)]],
++                                      texture2d<float> bgra_texture
++                                      [[texture(SurfaceInputIndex_YTexture)]]) {
++  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
++  float4 color = bgra_texture.sample(texture_sampler, input.texture_position);
++  color.a *= surface_coverage(input.position.xy, surfaces[input.surface_id]);
++  return color;
+ }
+ 
+ float4 hsla_to_rgba(Hsla hsla) {

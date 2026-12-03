@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+# A separate workspace (Zed's); only its gpui crates are used, as path deps.
+exclude = ["vendor"]
+members = [
+    "crates/ztracing-stub",
+    "crates/ztracing-stub/macro",
+    "app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+gpui = { path = "vendor/zed/crates/gpui" }
+gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-kit"] }
+log = "0.4"
+parking_lot = "0.12"
+
+[profile.dev]
+opt-level = 1
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+strip = "debuginfo"

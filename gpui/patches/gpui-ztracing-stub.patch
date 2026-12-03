@@ -1,0 +1,14 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 558afe022b..a9e0e2b995 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -507,7 +507,8 @@ zed_env_vars = { path = "crates/zed_env_vars" }
+ zeta_prompt = { path = "crates/zeta_prompt" }
+ zlog = { path = "crates/zlog" }
+ zlog_settings = { path = "crates/zlog_settings" }
+-ztracing = { path = "crates/ztracing" }
++# Patched by the browser: its no-op stand-in for this crate, which is less to build.
++ztracing = { path = "../../crates/ztracing-stub" }
+ ztracing_macro = { path = "crates/ztracing_macro" }
+ 
+ #

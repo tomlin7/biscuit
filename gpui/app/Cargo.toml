@@ -1,0 +1,22 @@
+[package]
+name = "morsel-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "morsel"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+log.workspace = true
+env_logger = "0.11"
+unicode-segmentation = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+ureq = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
