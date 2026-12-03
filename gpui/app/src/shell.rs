@@ -20,7 +20,7 @@ use crate::editor::{
 };
 use crate::panels::{query_ai, AiMessage, AiRole, DebugState};
 use crate::terminal::PtyTerminal;
-use crate::settings_window::open_settings_window;
+use crate::settings_window::{open_acrylic_test_window, open_settings_window};
 use crate::state::{
     build_tree_rows, collect_all_workspace_files, default_extensions, file_icon_badge,
     git_branch_and_status, git_status_map, global_settings, now_hms, scan_outline,
@@ -1106,6 +1106,10 @@ impl MorselApp {
                                 cx.notify();
                             },
                         )),
+                    )
+                    .child(
+                        icon_button("tb-acrylic", "palette", false, 15.0)
+                            .on_click(|_, _, cx| open_acrylic_test_window(cx)),
                     )
                     .child(
                         icon_button("tb-settings", "settings", false, 15.0)
