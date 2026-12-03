@@ -480,6 +480,7 @@ impl Render for AcrylicTestWindow {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.mode = label;
+                    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
                     window.set_background_appearance(bg_mode);
                     cx.notify();
                 }))
