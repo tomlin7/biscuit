@@ -39,6 +39,33 @@ pub enum PaletteMode {
     GoToLine,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeTarget {
+    Sidebar,
+    AiPanel,
+    BottomPanel,
+    SplitRatio,
+}
+
+pub const PICKABLE_LANGUAGES: &[&str] = &[
+    "plaintext",
+    "rust",
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "python",
+    "json",
+    "toml",
+    "markdown",
+    "css",
+    "html",
+    "csv",
+    "tsv",
+    "shell",
+    "yaml",
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: ThemeKind,
@@ -166,7 +193,6 @@ pub struct SearchHit {
 pub enum ProblemSeverity {
     Error,
     Warning,
-    Info,
 }
 
 #[derive(Clone, Debug)]
@@ -203,7 +229,6 @@ pub struct ScmEntry {
 
 #[derive(Clone, Debug)]
 pub struct ExtensionEntry {
-    pub id: String,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -213,28 +238,24 @@ pub struct ExtensionEntry {
 pub fn default_extensions() -> Vec<ExtensionEntry> {
     vec![
         ExtensionEntry {
-            id: "morsel.rust-analyzer-lite".into(),
             name: "Rust Essentials".into(),
             version: "1.0.0".into(),
             description: "Syntax tokens, outline symbols, and Cargo problem scanning.".into(),
             enabled: true,
         },
         ExtensionEntry {
-            id: "morsel.ts-essentials".into(),
             name: "TypeScript & TSX".into(),
             version: "1.2.0".into(),
             description: "Token highlighting and symbol outline for TS/JS/JSX/TSX.".into(),
             enabled: true,
         },
         ExtensionEntry {
-            id: "morsel.themes-pack".into(),
             name: "Gruvbox & Catppuccin".into(),
             version: "2.0.0".into(),
             description: "Built-in palette themes for Morsel island chrome.".into(),
             enabled: true,
         },
         ExtensionEntry {
-            id: "morsel.csv-hex-viewers".into(),
             name: "Data & Binary Viewers".into(),
             version: "1.1.0".into(),
             description: "Tabular CSV/TSV viewer and interactive Hex inspector.".into(),
@@ -666,7 +687,13 @@ pub fn scan_problems_for_file(path: &Path, lines: &[String]) -> Vec<ProblemItem>
     items
 }
 
-pub fn _unused_placeholder(_m: HashMap<String, String>) {}
+pub fn git_status_map(root: &Path, entries: &[ScmEntry]) -> HashMap<PathBuf, String> {
+    let mut map = HashMap::new();
+    for e in entries {
+        map.insert(root.join(&e.path), e.status.clone());
+    }
+    map
+}
 
 #[cfg(test)]
 mod tests {

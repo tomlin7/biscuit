@@ -54,6 +54,7 @@ impl ThemeKind {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub struct ThemePalette {
     pub bg_root: u32,
     pub bg_island: u32,
@@ -224,6 +225,7 @@ pub fn theme() -> &'static ThemePalette {
 }
 
 /// Compatibility shim for `text_input.rs`.
+#[allow(dead_code)]
 pub struct CompatColors {
     pub text: u32,
     pub text_dim: u32,

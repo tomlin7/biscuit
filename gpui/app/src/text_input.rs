@@ -152,6 +152,7 @@ impl TextInput {
     }
 
     /// Names the field for screen readers, when its placeholder does not.
+    #[allow(dead_code)]
     pub fn set_accessible_label(&mut self, label: impl Into<SharedString>) {
         self.accessible_label = Some(label.into());
     }
@@ -216,10 +217,12 @@ impl TextInput {
     /// Replaces what is shown after the cursor.
     /// Colors the caret and the selection, for a field that belongs to a
     /// space.
+    #[allow(dead_code)]
     pub fn set_tint(&mut self, tint: u32) {
         self.tint = Some(tint);
     }
 
+    #[allow(dead_code)]
     pub fn set_completion(&mut self, completion: Option<String>, cx: &mut Context<Self>) {
         self.completion = completion
             .filter(|completion| !completion.is_empty())
