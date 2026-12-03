@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     div, prelude::*, px, rgba, uniform_list, AnyElement, App, ClipboardItem, Context, Entity,
     FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Subscription, Window, WindowControlArea,
+    SharedString, Subscription, Window, WindowBackgroundAppearance, WindowControlArea,
 };
 
 use crate::actions::*;
@@ -20,16 +20,17 @@ use crate::editor::{
 };
 use crate::panels::{query_ai, AiMessage, AiRole, DebugState};
 use crate::terminal::PtyTerminal;
-use crate::settings_window::{open_acrylic_test_window, open_settings_window};
+use crate::settings_window::open_settings_window;
 use crate::state::{
     build_tree_rows, collect_all_workspace_files, default_extensions, file_icon_badge,
     git_branch_and_status, git_status_map, global_settings, now_hms, scan_outline,
-    scan_problems_for_file, search_workspace, BottomTab, ExtensionEntry, GlobalSettings, LogEntry,
-    NotificationItem, PaletteMode, ProblemItem, ProblemSeverity, RecentHistory, ResizeTarget,
-    ScmEntry, SearchHit, SidebarMode, TreeRow,
+    scan_problems_for_file, search_workspace, BackdropMode, BottomTab, ExtensionEntry,
+    GlobalSettings, LogEntry, NotificationItem, PaletteMode, ProblemItem, ProblemSeverity,
+    RecentHistory, ResizeTarget, ScmEntry, SearchHit, SidebarMode, TreeRow,
 };
 use crate::style::{
-    icon, icon_button, island, theme, CONTROL_RADIUS, SHELL_GAP, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
+    current_theme, icon, icon_button, island, theme, ThemeKind, CONTROL_RADIUS, SHELL_GAP,
+    STATUSBAR_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::text_input::{Changed as InputChanged, Enter as InputEnter, TextInput};
 
@@ -80,6 +81,7 @@ pub struct MorselApp {
     pub split_open: bool,
     pub split_ratio: f32,
     pub resizing: Option<(ResizeTarget, f32, f32)>,
+    pub applied_backdrop: BackdropMode,
 
     // Workspace & Explorer
     pub roots: Vec<PathBuf>,
@@ -207,6 +209,7 @@ impl MorselApp {
 
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let term = cx.new(|cx| PtyTerminal::new(1, "powershell", cwd, cx));
+        let applied_backdrop = global_settings(cx).backdrop;
 
         let mut app = Self {
             focus_handle: cx.focus_handle(),
@@ -222,6 +225,7 @@ impl MorselApp {
             split_open: false,
             split_ratio: 0.5,
             resizing: None,
+            applied_backdrop,
             roots: Vec::new(),
             expanded_dirs: HashSet::new(),
             selected_tree_path: None,
@@ -1108,10 +1112,6 @@ impl MorselApp {
                         )),
                     )
                     .child(
-                        icon_button("tb-acrylic", "palette", false, 15.0)
-                            .on_click(|_, _, cx| open_acrylic_test_window(cx)),
-                    )
-                    .child(
                         icon_button("tb-settings", "settings", false, 15.0)
                             .on_click(|_, _, cx| open_settings_window(cx)),
                     )
@@ -1187,6 +1187,8 @@ impl MorselApp {
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let translucent = global_settings(cx).backdrop != BackdropMode::Off;
         let body: AnyElement = match self.sidebar_mode {
             SidebarMode::Explorer => self.render_explorer(cx),
             SidebarMode::Search => self.render_search_panel(cx),
@@ -1196,12 +1198,17 @@ impl MorselApp {
             SidebarMode::Outline => self.render_outline_panel(cx),
         };
 
-        island()
+        let sb = island()
             .w(px(self.sidebar_width))
             .h_full()
             .flex_shrink_0()
-            .child(body)
-            .into_any_element()
+            .child(body);
+        if translucent {
+            let glass_bg = (t.bg_island & 0xffffff00) | 0xb0;
+            sb.bg(rgba(glass_bg)).into_any_element()
+        } else {
+            sb.into_any_element()
+        }
     }
 
     fn render_explorer(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3404,6 +3411,20 @@ impl MorselApp {
 impl Render for MorselApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
+        let backdrop = global_settings(cx).backdrop;
+        if backdrop != self.applied_backdrop {
+            self.applied_backdrop = backdrop;
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+            window.set_background_appearance(backdrop.to_gpui());
+        }
+
+        let root_bg = if backdrop == BackdropMode::Off {
+            t.bg_root
+        } else if current_theme() == ThemeKind::Light {
+            0xffffff48
+        } else {
+            0x00000048
+        };
 
         let titlebar = self.render_titlebar(window, cx);
         let sidebar = if self.sidebar_open {
@@ -3428,7 +3449,7 @@ impl Render for MorselApp {
             .id("morsel-shell")
             .track_focus(&self.focus_handle)
             .size_full()
-            .bg(rgba(t.bg_root))
+            .bg(rgba(root_bg))
             .text_color(rgba(t.fg))
             .flex()
             .flex_col()

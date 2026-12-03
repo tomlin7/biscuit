@@ -28,6 +28,7 @@ fn main() {
         .with_assets(Assets)
         .run(|cx: &mut App| {
             let store = cx.new(|_| SettingsStore::load());
+            let backdrop = store.read(cx).settings.backdrop.to_gpui();
             cx.set_global(GlobalSettings(store));
 
             actions::bind_keys(cx);
@@ -37,6 +38,7 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: backdrop,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Morsel".into()),
                     appears_transparent: true,

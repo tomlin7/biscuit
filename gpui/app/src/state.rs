@@ -4,10 +4,52 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Entity, Global};
+use gpui::{App, Entity, Global, WindowBackgroundAppearance};
 use serde::{Deserialize, Serialize};
 
 use crate::style::{set_theme, ThemeKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackdropMode {
+    Acrylic,
+    Mica,
+    MicaAlt,
+    Off,
+}
+
+impl Default for BackdropMode {
+    fn default() -> Self {
+        Self::Acrylic
+    }
+}
+
+impl BackdropMode {
+    pub const ALL: [BackdropMode; 4] = [
+        BackdropMode::Acrylic,
+        BackdropMode::Mica,
+        BackdropMode::MicaAlt,
+        BackdropMode::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Acrylic => "Acrylic",
+            Self::Mica => "Mica",
+            Self::MicaAlt => "Mica Alt",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn to_gpui(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::Acrylic => WindowBackgroundAppearance::Blurred,
+            Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
+            Self::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+            Self::Off => WindowBackgroundAppearance::Opaque,
+        }
+    }
+}
 
 pub struct SettingsStore {
     pub settings: AppSettings,
@@ -95,8 +137,10 @@ pub const PICKABLE_LANGUAGES: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub theme: ThemeKind,
+    pub backdrop: BackdropMode,
     pub font_size: f32,
     pub tab_size: usize,
     pub word_wrap: bool,
@@ -114,6 +158,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeKind::Dark,
+            backdrop: BackdropMode::Acrylic,
             font_size: 13.5,
             tab_size: 4,
             word_wrap: false,
